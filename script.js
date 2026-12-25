@@ -81,6 +81,7 @@ let stageEnemyMax = 0; // ステージ開始時の敵数（敵マイナスの基
 // アイテムのストック（ステージをまたいで持ち越し、セーブされる。本体は progress.items で、下のセーブ読み込み後に差し替える）
 let itemStock = { enemy: 2, slow: 1, ball: 1 };
 let stagePickupCount = 0; // このステージで拾った数（上限3）
+let stageBallPlusUsed = 0; // このステージでボール+1を使った数（上限3）
 
 // 敵マイナスの共通ルール：開始時の最大値から-4まで。0体にはならない（最低1体）
 function enemyFloor() { return Math.max(1, stageEnemyMax - 4); }
@@ -389,6 +390,7 @@ try {
     if (!progress.items) progress.items = { enemy: 2, slow: 1, ball: 1 }; // 旧セーブには初期ストックを付与
     itemStock = progress.items;
 } catch {}
+if (!progress.stamina) progress.stamina = { v: 5, t: Date.now() };
 if (progress.stars[level] === undefined && SHAPES[progress.shape]) selectedShape = progress.shape;
 if (SHAPES[selectedShape] && SHAPES[selectedShape].unlock > progress.unlocked) selectedShape = "circle";
 function saveProgress() {
@@ -403,6 +405,62 @@ let loopRunning = false;
 // ゲームリセット
 // ---------------------------
 let stageFlags = { debut: false, boss: false };
+
+// スタミナ制：最大5、ステージ開始で1消費、3分に1回復。デバッグ中は無制限
+const STAMINA_MAX = 5;
+const STAMINA_REGEN_MS = 3 * 60 * 1000;
+
+function regenStamina() {
+    const s = progress.stamina;
+    if (!s) return;
+    if (s.v >= STAMINA_MAX) { s.t = Date.now(); return; }
+    const gain = Math.floor((Date.now() - s.t) / STAMINA_REGEN_MS);
+    if (gain > 0) {
+        s.v = Math.min(STAMINA_MAX, s.v + gain);
+        s.t = s.v >= STAMINA_MAX ? Date.now() : s.t + gain * STAMINA_REGEN_MS;
+        saveProgress();
+    }
+}
+
+function consumeStamina() {
+    if (debugMode) return true; // デバッグ中は無制限
+    regenStamina();
+    const s = progress.stamina;
+    if (s.v <= 0) { updateStaminaUI(); return false; }
+    if (s.v >= STAMINA_MAX) s.t = Date.now();
+    s.v--;
+    saveProgress();
+    updateStaminaUI();
+    return true;
+}
+
+function staminaWaitText() {
+    const s = progress.stamina;
+    const remainMs = Math.max(0, STAMINA_REGEN_MS - (Date.now() - s.t));
+    const sec = Math.ceil(remainMs / 1000);
+    return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+function updateStaminaUI() {
+    const el = document.getElementById("staminaDisplay");
+    if (!el) return;
+    if (debugMode) { el.textContent = "♥ ∞ デバッグ中"; return; }
+    regenStamina();
+    const s = progress.stamina;
+    el.textContent = s.v >= STAMINA_MAX ? "♥ " + s.v + " FULL" : "♥ " + s.v + "（次まで " + staminaWaitText() + "）";
+}
+
+let toastTimer = null;
+function showToast(msg) {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+setInterval(updateStaminaUI, 1000);
 
 // ソシャゲ式の難易度設計：
 // - 通常：ボールは最大8個まで（ずっとMaxにならないよう頭打ちを下げた）
@@ -481,6 +539,7 @@ function resetGame(fullReset = false, keepSpeed = false) {
     balls = params.balls;
     initialBalls = balls;
     stagePickupCount = 0;
+    stageBallPlusUsed = 0;
     refreshItemButtons();
     gameOver = false;
 
@@ -1073,6 +1132,10 @@ document.querySelectorAll("[data-shape]").forEach(btn => {
 });
 
 function startStage(n, scoreValue, keepSpeed = false) {
+    if (!consumeStamina()) {
+        showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
+        return;
+    }
     level = n;
     score = scoreValue;
     scoreAtStageStart = scoreValue;
@@ -1108,12 +1171,12 @@ const itemBallButton = document.getElementById("itemBallButton");
 
 function refreshItemButtons() {
     if (!itemEnemyButton) return;
-    itemEnemyButton.textContent = "敵-1（×" + itemStock.enemy + "）";
+    itemEnemyButton.querySelector(".ib-badge").textContent = itemStock.enemy;
     itemEnemyButton.disabled = itemStock.enemy <= 0 || enemies.length <= enemyFloor();
-    itemSlowButton.textContent = "スロー（×" + itemStock.slow + "）";
+    itemSlowButton.querySelector(".ib-badge").textContent = itemStock.slow;
     itemSlowButton.disabled = itemStock.slow <= 0 || slowTimer > 0;
-    itemBallButton.textContent = "ボール+1（×" + itemStock.ball + "）";
-    itemBallButton.disabled = itemStock.ball <= 0;
+    itemBallButton.querySelector(".ib-badge").textContent = itemStock.ball;
+    itemBallButton.disabled = itemStock.ball <= 0 || stageBallPlusUsed >= 3;
 }
 
 itemEnemyButton.addEventListener("click", () => {
@@ -1134,8 +1197,9 @@ itemSlowButton.addEventListener("click", () => {
     refreshItemButtons();
 });
 itemBallButton.addEventListener("click", () => {
-    if (itemStock.ball <= 0) return;
+    if (itemStock.ball <= 0 || stageBallPlusUsed >= 3) return; // アイテムによる図形追加は1ステージ3回まで
     itemStock.ball--;
+    stageBallPlusUsed++;
     saveProgress();
     balls++;
     ballsDisplay.textContent = balls;
@@ -1148,7 +1212,12 @@ debugModeButton.addEventListener("click", () => {
     debugMode = !debugMode;
     debugModeButton.setAttribute("aria-pressed", debugMode ? "true" : "false");
     debugModeButton.textContent = debugMode ? "デバッグ：消えない ON" : "デバッグ：消えない OFF";
+    updateStaminaUI();
 });
+
+const settingsPanel = document.getElementById("settingsPanel");
+document.getElementById("settingsButton").addEventListener("click", () => { settingsPanel.hidden = false; });
+document.getElementById("closeSettingsButton").addEventListener("click", () => { settingsPanel.hidden = true; });
 
 document.getElementById("testClearButton").addEventListener("click", () => {
     if (gameOver) return;
@@ -1190,6 +1259,7 @@ level = progress.current || 1;
 score = 0;
 scoreAtStageStart = 0;
 resetGame();
+updateStaminaUI();
 
 // ---------------------------
 // ボール操作

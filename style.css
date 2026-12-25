@@ -234,3 +234,120 @@ body {
     touch-action: manipulation;
 }
 .itemUseButton:disabled { opacity: 0.4; cursor: default; }
+
+/* ===== UIリフレッシュ（ソシャゲ風） ===== */
+body {
+    background: radial-gradient(1200px 800px at 50% -10%, #4b2a85 0%, #2a1a4a 45%, #17102e 100%);
+    min-height: 100vh;
+}
+#game-container {
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+    background: #1d1433;
+}
+#stage-header {
+    background: linear-gradient(180deg, #5b8def 0%, #3a5fb8 100%);
+    padding: 8px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+#staminaDisplay {
+    margin-left: auto;
+    background: rgba(0,0,0,0.35);
+    color: #fff;
+    font-weight: 800;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+#staminaDisplay::first-letter { color: #ff5a76; }
+#settingsButton, #stageSelectButton {
+    border-radius: 999px;
+    border: 2px solid rgba(255,255,255,0.5);
+    background: rgba(255,255,255,0.15);
+    color: #fff;
+    font-weight: 700;
+    padding: 5px 12px;
+    cursor: pointer;
+}
+#shape-bar button {
+    border-radius: 999px;
+    background: #2c2145;
+    color: #cfc6ea;
+    border: 2px solid #453763;
+    font-weight: 700;
+}
+#shape-bar button[aria-pressed="true"] {
+    background: linear-gradient(180deg, #37c978, #1e9e57);
+    color: #fff;
+    border-color: #37c978;
+}
+#ui-panel { background: #1d1433; }
+#ui-panel p {
+    display: inline-block;
+    background: rgba(255,255,255,0.07);
+    border-radius: 999px;
+    padding: 4px 12px;
+    margin: 3px 2px;
+    color: #e8e2f7;
+    font-weight: 700;
+}
+.itemUseButton {
+    position: relative;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #2fbf71, #1e9e57);
+    border: 2px solid #37c978;
+    color: #fff;
+    padding: 10px 18px;
+    box-shadow: 0 3px 0 #146c3c;
+}
+.itemUseButton:active { transform: translateY(2px); box-shadow: none; }
+.itemUseButton .ib-badge {
+    position: absolute;
+    top: -8px;
+    right: -6px;
+    background: #ff4757;
+    color: #fff;
+    border: 2px solid #fff;
+    border-radius: 999px;
+    min-width: 24px;
+    height: 24px;
+    line-height: 20px;
+    font-size: 0.8em;
+    font-weight: 800;
+    text-align: center;
+    padding: 0 4px;
+    box-sizing: border-box;
+}
+#settingsPanel, #stageClearPanel, #stageSelectPanel, #gameOverPanel {
+    position: fixed; inset: 0;
+    background: rgba(10, 6, 24, 0.6);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 40;
+}
+#settingsPanel[hidden], #stageClearPanel[hidden], #stageSelectPanel[hidden], #gameOverPanel[hidden] { display: none; }
+.go-box {
+    background: linear-gradient(180deg, #372a5e, #241a42);
+    border: 2px solid #5a489e;
+    border-radius: 18px;
+    color: #fff;
+    box-shadow: 0 16px 50px rgba(0,0,0,0.6);
+}
+.settings-note { color: #cfc6ea; font-size: 0.85em; text-align: center; margin: 4px 0 10px; }
+.settings-buttons { flex-direction: column; align-items: stretch; }
+#toast {
+    position: fixed;
+    left: 50%;
+    bottom: 90px;
+    transform: translateX(-50%);
+    background: rgba(20, 12, 40, 0.95);
+    color: #fff;
+    border: 2px solid #ff5a76;
+    padding: 10px 18px;
+    border-radius: 999px;
+    font-weight: 800;
+    z-index: 60;
+    white-space: nowrap;
+}
