@@ -24,6 +24,7 @@
             <span id="staminaDisplay" title="スタミナ">♥ 5 FULL</span>
             <span id="slowDisplay" hidden>スロー あと10秒</span>
             <span id="comboDisplay" hidden></span>
+            <button id="homeButton" type="button">🏠 ホーム</button>
             <button id="settingsButton" type="button">⚙ 設定</button>
             <button id="stageSelectButton" type="button">ステージ選択</button>
         </div>
@@ -45,6 +46,19 @@
             <button id="itemEnemyButton" type="button" class="itemUseButton"><span class="ib-label">敵-1</span><span class="ib-badge">2</span></button>
             <button id="itemSlowButton" type="button" class="itemUseButton"><span class="ib-label">スロー</span><span class="ib-badge">1</span></button>
             <button id="itemBallButton" type="button" class="itemUseButton"><span class="ib-label">ボール+1</span><span class="ib-badge">1</span></button>
+            <button id="itemTargetButton" type="button" class="itemUseButton"><span class="ib-label">目標-5%</span><span class="ib-badge">1</span></button>
+        </div>
+    </div>
+    <div id="homePanel" hidden>
+        <div class="go-box">
+            <p class="go-title home-title">🟣 ZONE STAGE</p>
+            <p class="settings-note" id="homeSummary"></p>
+            <div class="go-buttons settings-buttons">
+                <button id="homeContinueButton" type="button" class="panel-main-button">▶ ステージ1からはじめる</button>
+                <button id="homeSelectButton" type="button">ステージをえらぶ</button>
+                <button id="homeEndlessButton" type="button">エンドレスモード</button>
+                <button id="homeSettingsButton" type="button">⚙ 設定</button>
+            </div>
         </div>
     </div>
     <div id="settingsPanel" hidden>

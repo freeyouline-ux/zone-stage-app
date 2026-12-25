@@ -58,11 +58,12 @@ let activeItem = null;   // {x, y, type, bornAt}
 let itemSpawnTimer = 0;  // 次の出現までの経過
 let slowTimer = 0;       // スロー効果の残り秒数
 let floaters = [];       // 効果発動時の浮き文字 {x, y, text, t0}
-const ITEM_TYPES = ["enemyMinus", "slow", "ballPlus"];
+const ITEM_TYPES = ["enemyMinus", "slow", "ballPlus", "targetMinus"];
 const ITEM_STYLE = {
     enemyMinus: { color: "#ff5a5a", label: "敵-1" },
     slow: { color: "#4dc9ff", label: "遅" },
-    ballPlus: { color: "#ffd94d", label: "+1" }
+    ballPlus: { color: "#ffd94d", label: "+1" },
+    targetMinus: { color: "#ff9800", label: "-5%" }
 };
 
 function spawnItem() {
@@ -83,9 +84,10 @@ function spawnItem() {
 
 let stageEnemyMax = 0; // ステージ開始時の敵数（敵マイナスの基準）
 // アイテムのストック（ステージをまたいで持ち越し、セーブされる。本体は progress.items で、下のセーブ読み込み後に差し替える）
-let itemStock = { enemy: 2, slow: 1, ball: 1 };
+let itemStock = { enemy: 2, slow: 1, ball: 1, target: 1 };
 let stagePickupCount = 0; // このステージで拾った数（上限3）
 let stageBallPlusUsed = 0; // このステージでボール+1を使った数（上限3）
+let stageTargetMinusUsed = 0; // このステージで目標-5%を使った数（上限2）
 
 // 敵マイナスの共通ルール：開始時の最大値から-4まで。0体にはならない（最低1体）
 function enemyFloor() { return Math.max(1, stageEnemyMax - 4); }
@@ -95,7 +97,7 @@ function tryRemoveEnemy() {
     return enemies.splice(idx, 1)[0];
 }
 
-const ITEM_STOCK_KEY = { enemyMinus: "enemy", slow: "slow", ballPlus: "ball" };
+const ITEM_STOCK_KEY = { enemyMinus: "enemy", slow: "slow", ballPlus: "ball", targetMinus: "target" };
 
 function applyItem(item) {
     // マップで拾ったアイテムは即適用ではなくストックに入る（ステージ持ち越し）
@@ -389,11 +391,12 @@ let selectedShape = "circle";
 
 // ステージ進行の保存（最高到達ステージ・ステージごとの星・今のステージと形）
 const PROGRESS_KEY = "zone-stage-progress-v1";
-let progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 } };
+let progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1, target: 1 } };
 try {
     const saved = JSON.parse(localStorage.getItem(PROGRESS_KEY) || "null");
     if (saved && saved.unlocked >= 1) progress = saved;
-    if (!progress.items) progress.items = { enemy: 2, slow: 1, ball: 1 }; // 旧セーブには初期ストックを付与
+    if (!progress.items) progress.items = { enemy: 2, slow: 1, ball: 1, target: 1 }; // 旧セーブには初期ストックを付与
+    if (typeof progress.items.target !== "number" || progress.items.target < 0) progress.items.target = 1; // 新アイテム「目標-5%」の配布分
     itemStock = progress.items;
 } catch {}
 if (!progress.stamina) progress.stamina = { v: 5, t: Date.now() };
@@ -458,7 +461,7 @@ let forcedItemType = null; // チュートリアル等で最初の出現アイ�
 // ゲーム性アップの仕組み（コンボ／ニアミス／ジャスト／囲い込み／ミッション／テーマ／音／エンドレス）
 // ---------------------------
 let combo = 0;
-let runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0 };
+let runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0, itemsUsed: 0 };
 let capturedCells = new Set(); // 囲い込みで確保したマス（"i,j"、8pxグリッド）
 let particles = [];
 let endlessMode = false;
@@ -472,11 +475,12 @@ const MISSION_DEFS = {
     capture1: { label: "囲い込み1回",         check: (s) => s.captures >= 1 },
     just2:    { label: "ジャスト2回",         check: (s) => s.justs >= 2 },
     pickup2:  { label: "アイテム2個ゲット",   check: (s) => s.pickups >= 2 },
-    near3:    { label: "ニアミス3回",         check: (s) => s.nearMisses >= 3 }
+    near3:    { label: "ニアミス3回",         check: (s) => s.nearMisses >= 3 },
+    noItem:   { label: "アイテムを使わずクリア", check: (s) => s.itemsUsed === 0 }
 };
 const MISSION_ROT = ["combo5", "capture1", "just2", "pickup2", "near3"];
-const MISSION_REWARD = ["enemy", "slow", "ball"]; // ミッションの並び順に対応する報酬アイテム
-function missionsForStage(n) { return ["noMiss", "time90", MISSION_ROT[n % MISSION_ROT.length]]; }
+const MISSION_REWARD = ["enemy", "slow", "ball", "target"]; // ミッションの並び順に対応する報酬アイテム
+function missionsForStage(n) { return ["noMiss", "time90", MISSION_ROT[n % MISSION_ROT.length], "noItem"]; }
 
 const THEMES = [
     { id: "murasaki", name: "むらさき", need: 0,  fixed: "blue",    exp: "green",   bg: "radial-gradient(circle at 50% 30%, #4b2a85, #17102e)" },
@@ -741,8 +745,8 @@ function stageParams(n) {
     const debut = n >= 9 && n <= 24;
     const boss = !debut && n % 5 === 0;
     let target = Math.min(45, 25 + n); // 実際の被覆率ベースの目標（25%から少しずつ上がって最大45%）
-    let enemyCount = Math.min(n, 10);
-    let speed = Math.min(2 + n * 0.5, 8);
+    let enemyCount = Math.min(1 + Math.floor(n / 2), 10); // 敵の増え方はゆっくりめ（2ステージで+1）
+    let speed = Math.min(1.5 + n * 0.4, 8); // 序盤は遅く、最高速は従来通り8
     let ballCount = Math.min(3 + Math.floor(n / 2), 8);
     if (debut) {
         target -= 5;
@@ -765,7 +769,7 @@ function resetGame(fullReset = false, keepSpeed = false) {
     capturedCells = new Set();
     particles = [];
     combo = 0;
-    runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0 };
+    runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0, itemsUsed: 0 };
     endlessLives = 3;
     endlessSpawnTimer = 0;
     buildGimmicks(level);
@@ -828,6 +832,7 @@ function resetGame(fullReset = false, keepSpeed = false) {
     initialBalls = balls;
     stagePickupCount = 0;
     stageBallPlusUsed = 0;
+    stageTargetMinusUsed = 0;
     refreshItemButtons();
     gameOver = false;
 
@@ -1394,7 +1399,7 @@ function draw() {
         ctx.globalAlpha = 1;
     }
 
-    if (gameOver && !stageCleared) {
+    if (gameOver && !stageCleared && !atHome) {
         ctx.fillStyle = "rgba(0,0,0,0.6)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = "white";
@@ -1521,6 +1526,8 @@ function startStage(n, scoreValue, keepSpeed = false) {
         showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
         return;
     }
+    atHome = false;
+    homePanel.hidden = true;
     level = n;
     score = scoreValue;
     scoreAtStageStart = scoreValue;
@@ -1596,6 +1603,8 @@ function startEndless() {
         showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
         return;
     }
+    atHome = false;
+    homePanel.hidden = true;
     endlessMode = true;
     score = 0;
     scoreAtStageStart = 0;
@@ -1614,6 +1623,7 @@ document.getElementById("endlessButton").addEventListener("click", () => startEn
 const itemEnemyButton = document.getElementById("itemEnemyButton");
 const itemSlowButton = document.getElementById("itemSlowButton");
 const itemBallButton = document.getElementById("itemBallButton");
+const itemTargetButton = document.getElementById("itemTargetButton");
 
 function refreshItemButtons() {
     if (!itemEnemyButton) return;
@@ -1624,6 +1634,8 @@ function refreshItemButtons() {
     itemSlowButton.disabled = (!anyDebug() && itemStock.slow <= 0) || slowTimer > 0;
     itemBallButton.querySelector(".ib-badge").textContent = anyDebug() ? "∞" : itemStock.ball;
     itemBallButton.disabled = !anyDebug() && (itemStock.ball <= 0 || stageBallPlusUsed >= 3);
+    itemTargetButton.querySelector(".ib-badge").textContent = anyDebug() ? "∞" : itemStock.target;
+    itemTargetButton.disabled = endlessMode || targetPercent <= 10 || (!anyDebug() && (itemStock.target <= 0 || stageTargetMinusUsed >= 2));
 }
 
 itemEnemyButton.addEventListener("click", () => {
@@ -1631,12 +1643,14 @@ itemEnemyButton.addEventListener("click", () => {
     const removed = tryRemoveEnemy();
     if (!removed) { refreshItemButtons(); return; }
     if (!anyDebug()) { itemStock.enemy--; saveProgress(); }
+    runStats.itemsUsed++;
     floaters.push({ x: removed.x, y: removed.y, text: "敵-1！", t0: boardTime });
     refreshItemButtons();
 });
 itemSlowButton.addEventListener("click", () => {
     if ((!anyDebug() && itemStock.slow <= 0) || slowTimer > 0) return;
     if (!anyDebug()) { itemStock.slow--; saveProgress(); }
+    runStats.itemsUsed++;
     slowTimer = 10;
     floaters.push({ x: canvas.width / 2, y: 110, text: "スロー10秒！", t0: boardTime });
     refreshItemButtons();
@@ -1644,10 +1658,23 @@ itemSlowButton.addEventListener("click", () => {
 itemBallButton.addEventListener("click", () => {
     if (!anyDebug() && (itemStock.ball <= 0 || stageBallPlusUsed >= 3)) return; // アイテムによる図形追加は1ステージ3回まで（デバッグ中は無制限）
     if (!anyDebug()) { itemStock.ball--; stageBallPlusUsed++; }
+    runStats.itemsUsed++;
     saveProgress();
     balls++;
     ballsDisplay.textContent = balls;
     floaters.push({ x: canvas.width / 2, y: 110, text: "ボール+1！", t0: boardTime });
+    refreshItemButtons();
+});
+itemTargetButton.addEventListener("click", () => {
+    if (endlessMode || targetPercent <= 10) return;
+    if (!anyDebug() && (itemStock.target <= 0 || stageTargetMinusUsed >= 2)) return; // 目標-5%は1ステージ2回まで（デバッグ中は回数無制限、下限10%）
+    if (!anyDebug()) { itemStock.target--; stageTargetMinusUsed++; }
+    targetPercent = Math.max(10, targetPercent - 5);
+    targetPercentDisplay.textContent = targetPercent + "%";
+    runStats.itemsUsed++;
+    saveProgress();
+    sfx("just");
+    floaters.push({ x: canvas.width / 2, y: 110, text: "目標-5%！ あと" + targetPercent + "%", t0: boardTime });
     refreshItemButtons();
 });
 
@@ -1708,7 +1735,7 @@ resetProgressButton.addEventListener("click", () => {
     resetArmed = false;
     resetProgressButton.textContent = "進捗リセット";
     try { localStorage.removeItem(PROGRESS_KEY); } catch {}
-    progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 }, stamina: { v: 5, t: Date.now() }, itemTutSeen: {}, missions: {}, theme: "murasaki", sound: true, endlessBest: { percent: 0, score: 0 } };
+    progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1, target: 1 }, stamina: { v: 5, t: Date.now() }, itemTutSeen: {}, missions: {}, theme: "murasaki", sound: true, endlessBest: { percent: 0, score: 0 } };
     itemStock = progress.items;
     level = 1;
     score = 0;
@@ -1735,8 +1762,32 @@ document.getElementById("overSelectButton").addEventListener("click", () => { ga
 document.getElementById("stageSelectButton").addEventListener("click", openStageSelect);
 document.getElementById("closeSelectButton").addEventListener("click", () => {
     stageSelectPanel.hidden = true;
-    paused = false;
+    if (atHome) { homePanel.hidden = false; } else { paused = false; }
 });
+
+// ホーム画面（起動時と🏠ボタンで表示。続き・ステージ選択・エンドレス・設定への入口）
+const homePanel = document.getElementById("homePanel");
+const homeContinueButton = document.getElementById("homeContinueButton");
+let atHome = false;
+function showHome() {
+    atHome = true;
+    gameOver = true; // ループを止める（atHome中はGAME OVER文字を描かない）
+    stageClearPanel.hidden = true;
+    gameOverPanel.hidden = true;
+    stageSelectPanel.hidden = true;
+    settingsPanel.hidden = true;
+    homeContinueButton.textContent = "▶ ステージ" + (progress.current || 1) + "からはじめる";
+    const totalStars = Object.values(progress.stars || {}).reduce((a, b) => a + b, 0);
+    document.getElementById("homeSummary").textContent = "★合計 " + totalStars + "　解放ステージ " + progress.unlocked + "　エンドレス最高 " + (progress.endlessBest ? progress.endlessBest.percent : 0) + "%";
+    homePanel.hidden = false;
+    updateStaminaUI();
+    refreshItemButtons();
+}
+document.getElementById("homeButton").addEventListener("click", showHome);
+homeContinueButton.addEventListener("click", () => startStage(progress.current || 1, 0));
+document.getElementById("homeSelectButton").addEventListener("click", () => { homePanel.hidden = true; openStageSelect(); });
+document.getElementById("homeEndlessButton").addEventListener("click", () => startEndless());
+document.getElementById("homeSettingsButton").addEventListener("click", () => { settingsPanel.hidden = false; });
 
 function openStageSelect() {
     paused = true;
@@ -1762,12 +1813,13 @@ startButton.addEventListener("click", () => {
     startStage(level, scoreAtStageStart); // 今のステージを最初から
 });
 
-// 初期表示：保存された続きのステージをセット（スタートはボタン待ち）
+// 初期表示：保存された続きのステージをセットしてホーム画面を出す
 level = progress.current || 1;
 score = 0;
 scoreAtStageStart = 0;
 resetGame();
 updateStaminaUI();
+showHome();
 applyTheme();
 
 // ---------------------------

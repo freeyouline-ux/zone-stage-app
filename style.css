@@ -321,13 +321,13 @@ body {
     padding: 0 4px;
     box-sizing: border-box;
 }
-#settingsPanel, #stageClearPanel, #stageSelectPanel, #gameOverPanel {
+#settingsPanel, #stageClearPanel, #stageSelectPanel, #gameOverPanel, #homePanel {
     position: fixed; inset: 0;
     background: rgba(10, 6, 24, 0.6);
     display: flex; align-items: center; justify-content: center;
     z-index: 40;
 }
-#settingsPanel[hidden], #stageClearPanel[hidden], #stageSelectPanel[hidden], #gameOverPanel[hidden] { display: none; }
+#settingsPanel[hidden], #stageClearPanel[hidden], #stageSelectPanel[hidden], #gameOverPanel[hidden], #homePanel[hidden] { display: none; }
 .go-box {
     background: linear-gradient(180deg, #372a5e, #241a42);
     border: 2px solid #5a489e;
@@ -412,3 +412,6 @@ body {
 #clearMissions .cm-new { color: #ffd94d; font-weight: 700; }
 #themeButtons { margin-bottom: 8px; }
 #themeButtons button[aria-pressed="true"] { border-color: #ffd94d; color: #ffd94d; }
+
+.home-title { font-size: 30px; letter-spacing: 1px; }
+.panel-main-button { background: linear-gradient(180deg, #8e6bc8, #5e35b1) !important; color: #fff !important; font-weight: bold; }
