@@ -351,3 +351,31 @@ body {
     z-index: 60;
     white-space: nowrap;
 }
+
+#slowDisplay {
+    background: rgba(77,201,255,0.25);
+    border: 2px solid #4dc9ff;
+    color: #cfeeff;
+    font-weight: 800;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+#tutorialPanel {
+    position: fixed; inset: 0;
+    background: rgba(10, 6, 24, 0.6);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 45;
+}
+#tutorialPanel[hidden] { display: none; }
+.tutorial-text {
+    color: #e8e2f7;
+    line-height: 1.7;
+    text-align: center;
+    margin: 8px 4px 14px;
+    max-width: 340px;
+}
+#resetProgressButton { border-color: #ff5a76; color: #ffb3c0; }
+
+.tutorial-text { white-space: pre-line; }

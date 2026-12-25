@@ -63,7 +63,8 @@ const ITEM_STYLE = {
 };
 
 function spawnItem() {
-    const type = ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)];
+    const type = forcedItemType || ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)];
+    forcedItemType = null;
     for (let tries = 0; tries < 30; tries++) {
         const x = 40 + Math.random() * (canvas.width - 80);
         const y = 40 + Math.random() * (canvas.height - 80);
@@ -391,6 +392,7 @@ try {
     itemStock = progress.items;
 } catch {}
 if (!progress.stamina) progress.stamina = { v: 5, t: Date.now() };
+if (!progress.itemTutSeen) progress.itemTutSeen = {};
 if (progress.stars[level] === undefined && SHAPES[progress.shape]) selectedShape = progress.shape;
 if (SHAPES[selectedShape] && SHAPES[selectedShape].unlock > progress.unlocked) selectedShape = "circle";
 function saveProgress() {
@@ -405,6 +407,43 @@ let loopRunning = false;
 // ゲームリセット
 // ---------------------------
 let stageFlags = { debut: false, boss: false };
+
+// ギミック初登場ステージで出す説明文
+const GIMMICK_INFO = {
+    9: "真ん中にグレーのブロックがあるよ。図形は置けないし、膨らみが当たると壁みたいにそこで止まる。敵は跳ね返るよ。",
+    10: "真ん中に壁があって部屋が左右に分かれてるよ。真ん中の隙間だけ行き来できる。壁に膨らみが当たると止まるよ。",
+    11: "真ん中で板がくるくる回るよ。タイミングを見て膨らませよう。膨らみが当たるとそこで止まる。",
+    12: "青と紫の穴はワープホール。敵が入ると反対側の穴から出てくるよ。敵の位置が急に変わるから気をつけて。",
+    13: "大きい敵は遅くて、小さい敵は速いよ。大きさで性格が違うから、置く場所を考えよう。",
+    14: "半透明の幽霊敵は、固定した図形や板をすり抜けてくるよ。でも膨らんでる図形には今まで通り当たる。",
+    15: "ピンクの敵は、膨らませてる間だけその図形に向かって近づいてくるよ。膨らませる場所とタイミングが大事。",
+    16: "紫の敵は、膨らんでる図形に当たると小さい敵2匹に分裂するよ。増える前にうまく避けよう。",
+    17: "このステージでは図形同士が重なってOK！ただし重なった部分は％に数えられないから、広く塗るのが大事。",
+    18: "固定した図形が少しずつ溶けて小さくなるよ。消えると％も減るから、手早く積み上げよう。",
+    19: "制限時間は60秒！ヘッダーに残り時間が出るよ。時間切れになる前に目標％に届かせよう。",
+    20: "このステージで使える形は1種類だけ。形バーもその形以外押せないよ。その形のクセを活かして塗ろう。",
+    21: "時間がたつと壁が少しずつ内側に寄ってきて、部屋が狭くなるよ。のんびりしてると置ける場所が減っちゃう。",
+    22: "暗闇ステージ。明かりの場所がゆっくり動いて、その周りだけ見えるよ。敵の位置は明かりが来た時に確認しよう。",
+    23: "斜め角と回る板の合わせ技。置ける場所が限られるから、回る板のタイミングと場所をよく見て。",
+    24: "仕切り壁とワープホールの合わせ技。敵がワープで反対の部屋に来ることもあるよ。"
+};
+
+// アイテムのチュートリアルステージ（各アイテムの初登場ステージで1回だけ説明＆プレゼント）
+const ITEM_TUTORIALS = {
+    2: {
+        key: "enemy", type: "enemyMinus", title: "アイテム登場！「敵-1」",
+        text: "フィールドにアイテムが出ることがあるよ。図形で覆って固定すると拾えて、ストックに入る。使う時は下のボタンから。\n「敵-1」は敵を1体消せるアイテム。ただし減らせるのは開始時の数から-4までで、0体にはならないよ。\nこのステージでは敵-1を1個プレゼント！最初のアイテムも敵-1が出るよ。"
+    },
+    3: {
+        key: "slow", type: "slow", title: "アイテム登場！「スロー」",
+        text: "「スロー」は敵全員が10秒間ゆっくりになるアイテム。残り秒数はヘッダーに出るよ。\nピンチの時や、大きく膨らませたい時に使おう。\nこのステージではスローを1個プレゼント！最初のアイテムもスローが出るよ。"
+    },
+    5: {
+        key: "ball", type: "ballPlus", title: "アイテム登場！「ボール+1」",
+        text: "「ボール+1」は図形を作れる回数が1回増えるアイテム。あと少しで目標に届きそうな時に心強いよ。\nただしアイテムで増やせるのは1ステージに3回まで。拾えるアイテムも1ステージ3つまでだよ。\nこのステージではボール+1を1個プレゼント！最初のアイテムもボール+1が出るよ。"
+    }
+};
+let forcedItemType = null; // チュートリアル等で最初の出現アイテムを指定する
 
 // スタミナ制：最大5、ステージ開始で1消費、3分に1回復。デバッグ中は無制限
 const STAMINA_MAX = 5;
@@ -600,8 +639,20 @@ function rotorHitBy(ball) {
     return shapesTouch(ball, { x: rotor.cx, y: rotor.cy, r: 0, pts: rotorPts() });
 }
 
+function updateSlowUI() {
+    const el = document.getElementById("slowDisplay");
+    if (!el) return;
+    if (slowTimer > 0) {
+        el.hidden = false;
+        el.textContent = "スロー あと" + Math.ceil(slowTimer) + "秒";
+    } else {
+        el.hidden = true;
+    }
+}
+
 function updateStageRules(dt) {
     stageElapsed += dt;
+    updateSlowUI();
     itemSpawnTimer += dt;
     if (!activeItem && itemSpawnTimer >= 11 && stagePickupCount < 3) { spawnItem(); itemSpawnTimer = 0; }
     if (activeItem && stageElapsed - activeItem.bornAt > 12) activeItem = null; // 12秒で消える
@@ -1146,6 +1197,29 @@ function startStage(n, scoreValue, keepSpeed = false) {
     resetGame(false, keepSpeed);
     saveProgress();
     startLoop();
+    // ギミック初登場ステージでは説明ポップを出す（閉じるまでポーズ）
+    if (stageFlags.debut && GIMMICK_INFO[level]) {
+        const tp = document.getElementById("tutorialPanel");
+        document.getElementById("tutorialTitle").textContent = "NEWギミック！「" + gimmickName + "」";
+        document.getElementById("tutorialText").textContent = GIMMICK_INFO[level];
+        tp.hidden = false;
+        paused = true;
+    }
+    // アイテムのチュートリアルステージ（初回のみ：説明＋そのアイテムを1個プレゼント＋最初の出現を固定）
+    const itemTut = ITEM_TUTORIALS[level];
+    if (itemTut && !progress.itemTutSeen[level]) {
+        progress.itemTutSeen[level] = true;
+        itemStock[itemTut.key]++;
+        forcedItemType = itemTut.type;
+        itemSpawnTimer = 10.5; // ポップを閉じてすぐ出現
+        saveProgress();
+        refreshItemButtons();
+        const tp = document.getElementById("tutorialPanel");
+        document.getElementById("tutorialTitle").textContent = itemTut.title;
+        document.getElementById("tutorialText").textContent = itemTut.text;
+        tp.hidden = false;
+        paused = true;
+    }
 }
 
 function stageClear() {
@@ -1171,35 +1245,33 @@ const itemBallButton = document.getElementById("itemBallButton");
 
 function refreshItemButtons() {
     if (!itemEnemyButton) return;
-    itemEnemyButton.querySelector(".ib-badge").textContent = itemStock.enemy;
-    itemEnemyButton.disabled = itemStock.enemy <= 0 || enemies.length <= enemyFloor();
-    itemSlowButton.querySelector(".ib-badge").textContent = itemStock.slow;
-    itemSlowButton.disabled = itemStock.slow <= 0 || slowTimer > 0;
-    itemBallButton.querySelector(".ib-badge").textContent = itemStock.ball;
-    itemBallButton.disabled = itemStock.ball <= 0 || stageBallPlusUsed >= 3;
+    // デバッグ中はアイテム無限（バッジは∞、ストックも減らない、+1の回数上限もなし）
+    itemEnemyButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.enemy;
+    itemEnemyButton.disabled = (!debugMode && itemStock.enemy <= 0) || enemies.length <= enemyFloor();
+    itemSlowButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.slow;
+    itemSlowButton.disabled = (!debugMode && itemStock.slow <= 0) || slowTimer > 0;
+    itemBallButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.ball;
+    itemBallButton.disabled = !debugMode && (itemStock.ball <= 0 || stageBallPlusUsed >= 3);
 }
 
 itemEnemyButton.addEventListener("click", () => {
-    if (itemStock.enemy <= 0) return;
+    if (!debugMode && itemStock.enemy <= 0) return;
     const removed = tryRemoveEnemy();
     if (!removed) { refreshItemButtons(); return; }
-    itemStock.enemy--;
-    saveProgress();
+    if (!debugMode) { itemStock.enemy--; saveProgress(); }
     floaters.push({ x: removed.x, y: removed.y, text: "敵-1！", t0: boardTime });
     refreshItemButtons();
 });
 itemSlowButton.addEventListener("click", () => {
-    if (itemStock.slow <= 0 || slowTimer > 0) return;
-    itemStock.slow--;
-    saveProgress();
+    if ((!debugMode && itemStock.slow <= 0) || slowTimer > 0) return;
+    if (!debugMode) { itemStock.slow--; saveProgress(); }
     slowTimer = 10;
     floaters.push({ x: canvas.width / 2, y: 110, text: "スロー10秒！", t0: boardTime });
     refreshItemButtons();
 });
 itemBallButton.addEventListener("click", () => {
-    if (itemStock.ball <= 0 || stageBallPlusUsed >= 3) return; // アイテムによる図形追加は1ステージ3回まで
-    itemStock.ball--;
-    stageBallPlusUsed++;
+    if (!debugMode && (itemStock.ball <= 0 || stageBallPlusUsed >= 3)) return; // アイテムによる図形追加は1ステージ3回まで（デバッグ中は無制限）
+    if (!debugMode) { itemStock.ball--; stageBallPlusUsed++; }
     saveProgress();
     balls++;
     ballsDisplay.textContent = balls;
@@ -1213,11 +1285,48 @@ debugModeButton.addEventListener("click", () => {
     debugModeButton.setAttribute("aria-pressed", debugMode ? "true" : "false");
     debugModeButton.textContent = debugMode ? "デバッグ：消えない ON" : "デバッグ：消えない OFF";
     updateStaminaUI();
+    refreshItemButtons();
+});
+
+document.getElementById("tutorialOkButton").addEventListener("click", () => {
+    document.getElementById("tutorialPanel").hidden = true;
+    paused = false;
 });
 
 const settingsPanel = document.getElementById("settingsPanel");
 document.getElementById("settingsButton").addEventListener("click", () => { settingsPanel.hidden = false; });
 document.getElementById("closeSettingsButton").addEventListener("click", () => { settingsPanel.hidden = true; });
+
+const resetProgressButton = document.getElementById("resetProgressButton");
+let resetArmed = false;
+let resetArmTimer = null;
+resetProgressButton.addEventListener("click", () => {
+    if (!resetArmed) {
+        resetArmed = true;
+        resetProgressButton.textContent = "本当にリセットする？（もう一度押す）";
+        resetArmTimer = setTimeout(() => {
+            resetArmed = false;
+            resetProgressButton.textContent = "進捗リセット";
+        }, 3000);
+        return;
+    }
+    clearTimeout(resetArmTimer);
+    resetArmed = false;
+    resetProgressButton.textContent = "進捗リセット";
+    try { localStorage.removeItem(PROGRESS_KEY); } catch {}
+    progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 }, stamina: { v: 5, t: Date.now() }, itemTutSeen: {} };
+    itemStock = progress.items;
+    level = 1;
+    score = 0;
+    scoreAtStageStart = 0;
+    selectedShape = "circle";
+    saveProgress();
+    settingsPanel.hidden = true;
+    resetGame();
+    updateStaminaUI();
+    refreshItemButtons();
+    showToast("進捗をリセットしました");
+});
 
 document.getElementById("testClearButton").addEventListener("click", () => {
     if (gameOver) return;
