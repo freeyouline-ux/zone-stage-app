@@ -1,0 +1,1245 @@
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+let level = 1;
+let balls = 3;
+let score = 0;
+let percent = 0;
+let targetPercent = 55;
+
+const levelDisplay = document.getElementById("level");
+const ballsDisplay = document.getElementById("balls");
+const percentDisplay = document.getElementById("percent");
+const targetPercentDisplay = document.getElementById("targetPercent");
+const scoreDisplay = document.getElementById("score");
+const startButton = document.getElementById("startButton");
+
+let expandingBalls = [];
+let fixedBalls = [];
+let enemies = [];
+let gameOver = false;
+let timeScale = 1; // 60fps基準の時間倍率（端末のリフレッシュレートに依存しないため）
+let paused = false;
+let debugMode = false; // デバッグ中は膨らみ中の形が敵に当たっても消えない
+let boards = [];        // 動く板
+let diagCut = 0;        // 斜め角の一辺（0なら通常の四角）
+let boardTime = 0;      // 板の往復運動用の経過時間（秒）
+let gimmickName = "";
+let walls = [];          // 仕切り壁（静止した矩形）
+let stageBlock = null;   // 中央ブロック（固定の障害物図形）
+let rotor = null;        // 回る板
+let warpHoles = null;    // ワープホール（2点ペア）
+let enemyMix = null;     // 敵バリエーションの種類
+let stageOverlap = false; // 図形重ねOKステージ
+let meltMode = false;    // 溶ける形ステージ
+let timeLimitSec = null; // 制限時間ステージ（秒）
+let stageShapeOnly = null; // 形しばりステージ
+let shrinkMode = false;  // 縮む部屋ステージ
+let darkMode = false;    // 暗闇ステージ
+let areaInset = 0;       // 縮む部屋の現在の内側オフセット
+let stageElapsed = 0;    // ステージ経過時間（秒）
+let lastPointer = { x: 400, y: 300 }; // 最後に触れた場所
+
+// 暗闇ステージの明かり中心（時間でゆっくり移動する）
+function darkLightPos() {
+    return {
+        x: canvas.width / 2 + Math.sin(boardTime * 0.22) * canvas.width * 0.33,
+        y: canvas.height / 2 + Math.cos(boardTime * 0.31) * canvas.height * 0.32
+    };
+}
+
+function solids() { return boards.concat(walls); }
+
+// アイテム（フィールドに出現し、図形で覆って固定すると効果発動）
+let activeItem = null;   // {x, y, type, bornAt}
+let itemSpawnTimer = 0;  // 次の出現までの経過
+let slowTimer = 0;       // スロー効果の残り秒数
+let floaters = [];       // 効果発動時の浮き文字 {x, y, text, t0}
+const ITEM_TYPES = ["enemyMinus", "slow", "ballPlus"];
+const ITEM_STYLE = {
+    enemyMinus: { color: "#ff5a5a", label: "敵-1" },
+    slow: { color: "#4dc9ff", label: "遅" },
+    ballPlus: { color: "#ffd94d", label: "+1" }
+};
+
+function spawnItem() {
+    const type = ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)];
+    for (let tries = 0; tries < 30; tries++) {
+        const x = 40 + Math.random() * (canvas.width - 80);
+        const y = 40 + Math.random() * (canvas.height - 80);
+        if (!pointInArea(x, y)) continue;
+        if (fixedBalls.some(fb => pointInShape(x, y, fb))) continue;
+        if (stageBlock && pointInShape(x, y, stageBlock)) continue;
+        if (rotor && pointInPolygon(x, y, rotorPts())) continue;
+        if (solids().some(b => x >= b.x - 10 && x <= b.x + b.w + 10 && y >= b.y - 10 && y <= b.y + b.h + 10)) continue;
+        activeItem = { x, y, type, bornAt: stageElapsed };
+        return;
+    }
+}
+
+let stageEnemyMax = 0; // ステージ開始時の敵数（敵マイナスの基準）
+// アイテムのストック（ステージをまたいで持ち越し、セーブされる。本体は progress.items で、下のセーブ読み込み後に差し替える）
+let itemStock = { enemy: 2, slow: 1, ball: 1 };
+let stagePickupCount = 0; // このステージで拾った数（上限3）
+
+// 敵マイナスの共通ルール：開始時の最大値から-4まで。0体にはならない（最低1体）
+function enemyFloor() { return Math.max(1, stageEnemyMax - 4); }
+function tryRemoveEnemy() {
+    if (enemies.length <= enemyFloor()) return null;
+    const idx = Math.floor(Math.random() * enemies.length);
+    return enemies.splice(idx, 1)[0];
+}
+
+const ITEM_STOCK_KEY = { enemyMinus: "enemy", slow: "slow", ballPlus: "ball" };
+
+function applyItem(item) {
+    // マップで拾ったアイテムは即適用ではなくストックに入る（ステージ持ち越し）
+    const key = ITEM_STOCK_KEY[item.type];
+    itemStock[key]++;
+    stagePickupCount++;
+    saveProgress();
+    refreshItemButtons();
+    floaters.push({ x: item.x, y: item.y, text: ITEM_STYLE[item.type].label + " ゲット！", t0: boardTime });
+}
+function obstacleShapes() { return stageBlock ? fixedBalls.concat([stageBlock]) : fixedBalls; }
+function rotorPts() {
+    if (!rotor) return null;
+    const a = boardTime * rotor.speed;
+    const ux = Math.cos(a), uy = Math.sin(a), vx = -uy, vy = ux;
+    const hl = rotor.len / 2, hw = rotor.w / 2;
+    return [
+        { x: rotor.cx + ux * hl + vx * hw, y: rotor.cy + uy * hl + vy * hw },
+        { x: rotor.cx + ux * hl - vx * hw, y: rotor.cy + uy * hl - vy * hw },
+        { x: rotor.cx - ux * hl - vx * hw, y: rotor.cy - uy * hl - vy * hw },
+        { x: rotor.cx - ux * hl + vx * hw, y: rotor.cy - uy * hl + vy * hw }
+    ];
+}
+
+// ステージごとのギミック割り当て（1〜8は従来通り、9〜24で新ギミック、25以降は9〜24を繰り返し）
+function gimmickForStage(n) {
+    const base = n <= 24 ? n : 9 + ((n - 9) % 16);
+    const speedMul = n > 24 ? 1 + Math.floor((n - 9) / 16) * 0.25 : 1;
+    const H = { axis: "x", w: 220, h: 26, range: 170, speed: 0.9 * speedMul, yOff: 0 };
+    const V = { axis: "y", w: 26, h: 200, range: 120, speed: 0.8 * speedMul, yOff: 0 };
+    const none = { boards: [], diag: 0, name: "" };
+    switch (base) {
+        case 3: return { ...none, boards: [H], name: "動く板" };
+        case 4: return { ...none, diag: 90, name: "斜め角" };
+        case 5: return { ...none, boards: [V], name: "動く板（縦）" };
+        case 6: return { ...none, boards: [H], diag: 90, name: "斜め角＋動く板" };
+        case 7: return { ...none, boards: [H, V], name: "動く板（十字）" };
+        case 8: return { ...none, boards: [V], diag: 150, name: "大きな斜め角＋動く板" };
+        case 9: return { ...none, block: true, name: "中央ブロック" };
+        case 10: return { ...none, partition: true, name: "仕切り壁" };
+        case 11: return { ...none, rotor: true, name: "回る板" };
+        case 12: return { ...none, warp: true, name: "ワープホール" };
+        case 13: return { ...none, enemyMix: "variations", name: "敵バリエーション" };
+        case 14: return { ...none, enemyMix: "ghost", name: "幽霊敵" };
+        case 15: return { ...none, enemyMix: "homing", name: "追いかけてくる敵" };
+        case 16: return { ...none, enemyMix: "split", name: "分裂する敵" };
+        case 17: return { ...none, overlap: true, name: "図形重ねOK" };
+        case 18: return { ...none, melt: true, name: "溶ける形" };
+        case 19: return { ...none, timeLimit: 60, name: "制限時間60秒" };
+        case 20: {
+            const onlyShapes = ["triangle", "square", "diamond", "star", "circle"];
+            const onlySym = { triangle: "▽", square: "■", diamond: "◆", star: "★", circle: "●" };
+            const occ = n <= 24 ? 0 : Math.floor((n - 9) / 16);
+            const only = onlyShapes[occ % onlyShapes.length];
+            return { ...none, shapeOnly: only, name: "この形のみ：" + onlySym[only] };
+        }
+        case 21: return { ...none, shrink: true, name: "縮む部屋" };
+        case 22: return { ...none, dark: true, name: "暗闇" };
+        case 23: return { ...none, rotor: true, diag: 90, name: "斜め角＋回る板" };
+        case 24: return { ...none, warp: true, partition: true, name: "仕切り壁＋ワープ" };
+        default: return none;
+    }
+}
+
+function buildGimmicks(n) {
+    const g = gimmickForStage(n);
+    diagCut = g.diag || 0;
+    gimmickName = g.name || "";
+    boardTime = 0;
+    stageElapsed = 0;
+    areaInset = 0;
+    boards = (g.boards || []).map((b, i) => ({
+        baseX: canvas.width / 2 - b.w / 2,
+        baseY: canvas.height / 2 - b.h / 2 + (b.yOff || 0),
+        x: canvas.width / 2 - b.w / 2,
+        y: canvas.height / 2 - b.h / 2 + (b.yOff || 0),
+        w: b.w, h: b.h, axis: b.axis, range: b.range, speed: b.speed,
+        phase: i * 1.7
+    }));
+    walls = g.partition ? [
+        { x: canvas.width / 2 - 13, y: 0, w: 26, h: canvas.height * 0.35, isWall: true },
+        { x: canvas.width / 2 - 13, y: canvas.height * 0.65, w: 26, h: canvas.height * 0.35, isWall: true }
+    ] : [];
+    stageBlock = g.block ? { x: canvas.width / 2, y: canvas.height / 2, r: 70, shape: "circle", isBlock: true } : null;
+    rotor = g.rotor ? { cx: canvas.width / 2, cy: canvas.height / 2, len: 320, w: 30, speed: 0.7 } : null;
+    warpHoles = g.warp ? [
+        { x: 150, y: 150, r: 26 }, { x: canvas.width - 150, y: canvas.height - 150, r: 26 }
+    ] : null;
+    enemyMix = g.enemyMix || null;
+    stageOverlap = !!g.overlap;
+    meltMode = !!g.melt;
+    timeLimitSec = g.timeLimit || null;
+    stageShapeOnly = g.shapeOnly || null;
+    shrinkMode = !!g.shrink;
+    darkMode = !!g.dark;
+    if (stageShapeOnly) selectedShape = stageShapeOnly;
+    activeItem = null;
+    itemSpawnTimer = 6; // 最初のアイテムは約5秒で出現
+    slowTimer = 0;
+    floaters = [];
+    const label = document.getElementById("gimmickLabel");
+    if (label) label.textContent = gimmickName ? "ギミック：" + gimmickName : "";
+}
+
+// 点がプレイエリア内か（斜め角の外は false）
+function pointInArea(x, y) {
+    if (x < areaInset || x > canvas.width - areaInset || y < areaInset || y > canvas.height - areaInset) return false;
+    if (!diagCut) return true;
+    const d = diagCut;
+    if (x + y < d) return false;
+    if ((canvas.width - x) + y < d) return false;
+    if (x + (canvas.height - y) < d) return false;
+    if ((canvas.width - x) + (canvas.height - y) < d) return false;
+    return true;
+}
+
+// 円がプレイエリアからはみ出すか（膨らみ停止の判定）
+function circleHitsBoundary(ball) {
+    if (ball.x - ball.r < areaInset || ball.x + ball.r > canvas.width - areaInset ||
+        ball.y - ball.r < areaInset || ball.y + ball.r > canvas.height - areaInset) return true;
+    if (!diagCut) return false;
+    const d = diagCut, W = canvas.width, H = canvas.height;
+    const corners = [
+        { s: ball.x + ball.y, near: ball.x < d + ball.r && ball.y < d + ball.r },
+        { s: (W - ball.x) + ball.y, near: (W - ball.x) < d + ball.r && ball.y < d + ball.r },
+        { s: ball.x + (H - ball.y), near: ball.x < d + ball.r && (H - ball.y) < d + ball.r },
+        { s: (W - ball.x) + (H - ball.y), near: (W - ball.x) < d + ball.r && (H - ball.y) < d + ball.r }
+    ];
+    // 斜め線までの距離 = (s - d) / √2 が r 未満なら線に触れている
+    return corners.some(c => c.near && (c.s - d) / Math.SQRT2 < ball.r);
+}
+
+// 形の頂点（円以外）。描画・当たり判定・配置チェックで共通に使う
+function shapePoints(ball) {
+    if (ball.pts) return ball.pts;
+    const { x, y, r } = ball;
+    if (ball.shape === "triangle") {
+        const pts = [];
+        for (let i = 0; i < 3; i++) {
+            const a = Math.PI / 2 + i * (Math.PI * 2 / 3);
+            pts.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r });
+        }
+        return pts;
+    }
+    if (ball.shape === "square") {
+        const s = r * 0.88;
+        return [
+            { x: x - s, y: y - s }, { x: x + s, y: y - s },
+            { x: x + s, y: y + s }, { x: x - s, y: y + s }
+        ];
+    }
+    if (ball.shape === "diamond") {
+        return [
+            { x: x, y: y - r }, { x: x + r, y: y },
+            { x: x, y: y + r }, { x: x - r, y: y }
+        ];
+    }
+    if (ball.shape === "star") {
+        const pts = [];
+        for (let i = 0; i < 10; i++) {
+            const a = -Math.PI / 2 + i * Math.PI / 5;
+            const rad = i % 2 === 0 ? r : r * 0.5;
+            pts.push({ x: x + Math.cos(a) * rad, y: y + Math.sin(a) * rad });
+        }
+        return pts;
+    }
+    return null; // circle
+}
+
+function pointInPolygon(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+        if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+}
+
+// 点がその形の中にあるか（埋めた領域への配置チェック用）
+function pointInShape(px, py, ball) {
+    const pts = shapePoints(ball);
+    if (!pts) return Math.hypot(px - ball.x, py - ball.y) < ball.r;
+    return pointInPolygon(px, py, pts);
+}
+
+function closestOnSegment(px, py, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - a.x) * dx + (py - a.y) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return { x: a.x + dx * t, y: a.y + dy * t };
+}
+
+// 円（敵）から多角形までの最接近情報
+function polygonCircleInfo(cx, cy, pts) {
+    let best = null;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const cp = closestOnSegment(cx, cy, pts[j], pts[i]);
+        const d = Math.hypot(cx - cp.x, cy - cp.y);
+        if (!best || d < best.dist) best = { dist: d, x: cp.x, y: cp.y };
+    }
+    best.inside = pointInPolygon(cx, cy, pts);
+    return best;
+}
+
+function segmentsCross(a, b, c, d) {
+    const cross = (o, p, q) => (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+    return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+// 2つの形が触れているか（円・多角形の組み合わせすべて対応）
+function shapesTouch(a, b) {
+    const pa = shapePoints(a);
+    const pb = shapePoints(b);
+    if (!pa && !pb) return Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r;
+    if (pa && !pb) {
+        const info = polygonCircleInfo(b.x, b.y, pa);
+        return info.inside || info.dist < b.r;
+    }
+    if (!pa && pb) {
+        const info = polygonCircleInfo(a.x, a.y, pb);
+        return info.inside || info.dist < a.r;
+    }
+    if (pa.some(pt => pointInPolygon(pt.x, pt.y, pb))) return true;
+    if (pb.some(pt => pointInPolygon(pt.x, pt.y, pa))) return true;
+    for (let i = 0, j = pa.length - 1; i < pa.length; j = i++) {
+        for (let k = 0, l = pb.length - 1; k < pb.length; l = k++) {
+            if (segmentsCross(pa[j], pa[i], pb[l], pb[k])) return true;
+        }
+    }
+    return false;
+}
+
+// 膨らみ中の形が板に触れているか（頂点・辺・板の角で判定）
+function shapeHitsBoard(ball, rect) {
+    const pts = shapePoints(ball);
+    if (!pts) return circleRectHit(ball.x, ball.y, ball.r, rect);
+    const corners = [
+        { x: rect.x, y: rect.y }, { x: rect.x + rect.w, y: rect.y },
+        { x: rect.x + rect.w, y: rect.y + rect.h }, { x: rect.x, y: rect.y + rect.h }
+    ];
+    if (pts.some(pt => pt.x >= rect.x && pt.x <= rect.x + rect.w && pt.y >= rect.y && pt.y <= rect.y + rect.h)) return true;
+    if (corners.some(cn => pointInPolygon(cn.x, cn.y, pts))) return true;
+    if (pointInPolygon(ball.x, ball.y, pts) && ball.x >= rect.x && ball.x <= rect.x + rect.w && ball.y >= rect.y && ball.y <= rect.y + rect.h) return true;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        for (let k = 0; k < 4; k++) {
+            if (segmentsCross(pts[j], pts[i], corners[k], corners[(k + 1) % 4])) return true;
+        }
+    }
+    return false;
+}
+
+// 膨らみ中の形が壁・斜め角に触れているか（頂点で判定：エリアは半平面の組み合わせなので頂点チェックで足りる）
+function shapeHitsBoundary(ball) {
+    const pts = shapePoints(ball);
+    if (!pts) return circleHitsBoundary(ball);
+    const W = canvas.width, H = canvas.height, d = diagCut;
+    for (const pt of pts) {
+        if (pt.x < areaInset || pt.x > W - areaInset || pt.y < areaInset || pt.y > H - areaInset) return true;
+        if (d) {
+            if (pt.x < d && pt.y < d && pt.x + pt.y < d) return true;
+            if ((W - pt.x) < d && pt.y < d && (W - pt.x) + pt.y < d) return true;
+            if (pt.x < d && (H - pt.y) < d && pt.x + (H - pt.y) < d) return true;
+            if ((W - pt.x) < d && (H - pt.y) < d && (W - pt.x) + (H - pt.y) < d) return true;
+        }
+    }
+    return false;
+}
+
+// 円と矩形（板）の重なり
+function circleRectHit(cx, cy, r, rect) {
+    const nx = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
+    const ny = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
+    return Math.hypot(cx - nx, cy - ny) < r;
+}
+let scoreAtStageStart = 0;
+let initialBalls = 3;
+
+// ふくらませる形と、その形が使えるようになるステージ
+const SHAPES = {
+    circle:   { unlock: 1 },
+    triangle: { unlock: 2 },
+    square:   { unlock: 4 },
+    diamond:  { unlock: 6 },
+    star:     { unlock: 8 }
+};
+let selectedShape = "circle";
+
+// ステージ進行の保存（最高到達ステージ・ステージごとの星・今のステージと形）
+const PROGRESS_KEY = "zone-stage-progress-v1";
+let progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 } };
+try {
+    const saved = JSON.parse(localStorage.getItem(PROGRESS_KEY) || "null");
+    if (saved && saved.unlocked >= 1) progress = saved;
+    if (!progress.items) progress.items = { enemy: 2, slow: 1, ball: 1 }; // 旧セーブには初期ストックを付与
+    itemStock = progress.items;
+} catch {}
+if (progress.stars[level] === undefined && SHAPES[progress.shape]) selectedShape = progress.shape;
+if (SHAPES[selectedShape] && SHAPES[selectedShape].unlock > progress.unlocked) selectedShape = "circle";
+function saveProgress() {
+    progress.current = level;
+    progress.shape = selectedShape;
+    try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress)); } catch {}
+}
+let lastTimestamp = 0;
+let loopRunning = false;
+
+// ---------------------------
+// ゲームリセット
+// ---------------------------
+let stageFlags = { debut: false, boss: false };
+
+// ソシャゲ式の難易度設計：
+// - 通常：ボールは最大8個まで（ずっとMaxにならないよう頭打ちを下げた）
+// - ギミック初登場ステージ（9〜24）はチュートリアル：ボール少なめ・敵少なめ・目標低め
+// - 5の倍数ステージは高難易度：敵+2・ボール-1（初登場と重なる時はチュートリアル優先）
+function stageParams(n) {
+    const debut = n >= 9 && n <= 24;
+    const boss = !debut && n % 5 === 0;
+    let target = Math.min(45, 25 + n); // 実際の被覆率ベースの目標（25%から少しずつ上がって最大45%）
+    let enemyCount = Math.min(n, 10);
+    let speed = Math.min(2 + n * 0.5, 8);
+    let ballCount = Math.min(3 + Math.floor(n / 2), 8);
+    if (debut) {
+        target -= 5;
+        enemyCount = Math.max(1, enemyCount - 2);
+        speed = Math.max(2, speed - 1);
+        ballCount = Math.max(3, ballCount - 2);
+    } else if (boss) {
+        target = Math.min(50, target + 5);
+        enemyCount = Math.min(12, enemyCount + 2);
+        speed = Math.min(8, speed + 0.5);
+        ballCount = Math.max(3, ballCount - 1);
+    }
+    return { target, enemyCount, speed, balls: ballCount, debut, boss };
+}
+
+function resetGame(fullReset = false, keepSpeed = false) {
+    expandingBalls = [];
+    fixedBalls = [];
+    enemies = [];
+    buildGimmicks(level);
+
+    const params = stageParams(level);
+    stageFlags = { debut: params.debut, boss: params.boss };
+    stageEnemyMax = params.enemyCount;
+    targetPercent = params.target;
+
+    const enemyCount = params.enemyCount;
+    for (let i = 0; i < enemyCount; i++) {
+        const speed = params.speed;
+
+        let dx = (Math.random() > 0.5 ? 1 : -1) * speed;
+        let dy = (Math.random() > 0.5 ? 1 : -1) * speed;
+        let ex = 0, ey = 0;
+        for (let tries = 0; tries < 30; tries++) {
+            ex = Math.random() * (canvas.width - 40) + 20;
+            ey = Math.random() * (canvas.height - 40) + 20;
+            if (pointInArea(ex, ey)) break;
+        }
+        const enemy = {
+            x: ex,
+            y: ey,
+            dx: dx,
+            dy: dy,
+            r: 10,
+            speed: speed,
+            kind: "normal",
+            ghost: false,
+            warpCd: 0
+        };
+        // 敵バリエーションの割り当て
+        if (enemyMix === "variations") {
+            if (i % 3 === 0) { enemy.kind = "big"; enemy.r = 18; enemy.dx *= 0.55; enemy.dy *= 0.55; }
+            else if (i % 3 === 1) { enemy.kind = "small"; enemy.r = 6; enemy.dx *= 1.5; enemy.dy *= 1.5; }
+        } else if (enemyMix === "ghost") {
+            if (i % 2 === 0) { enemy.kind = "ghost"; enemy.ghost = true; }
+        } else if (enemyMix === "homing") {
+            if (i < 2) enemy.kind = "homing";
+        } else if (enemyMix === "split") {
+            if (i < 2) enemy.kind = "split";
+        }
+        enemies.push(enemy);
+    }
+
+    percent = 0;
+    balls = params.balls;
+    initialBalls = balls;
+    stagePickupCount = 0;
+    refreshItemButtons();
+    gameOver = false;
+
+    levelDisplay.textContent = level;
+    updateStageHeader();
+    refreshShapeBar();
+    ballsDisplay.textContent = balls;
+    percentDisplay.textContent = percent + "%";
+    targetPercentDisplay.textContent = targetPercent + "%";
+    scoreDisplay.textContent = score;
+}
+
+// ---------------------------
+// 描画関数
+// ---------------------------
+function drawCircle(x, y, r, color) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.closePath();
+}
+
+// ふくらませる形の描画。当たり判定と敵の反射は今まで通り半径rの円で近似する
+function drawShape(ball, color) {
+    const { x, y, r } = ball;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    const pts = shapePoints(ball);
+    if (pts) {
+        pts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        ctx.closePath();
+    } else {
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+    }
+    ctx.fill();
+}
+
+// ---------------------------
+// 拡大ボール更新
+// ---------------------------
+// 重ねOKステージ用：固定した形の「重なりを除いた実際の被覆率」をグリッドで測る
+function computeUnionPercent() {
+    const step = 8;
+    let total = 0, covered = 0;
+    for (let y = step / 2; y < canvas.height; y += step) {
+        for (let x = step / 2; x < canvas.width; x += step) {
+            if (!pointInArea(x, y)) continue;
+            total++;
+            if (fixedBalls.some(fb => pointInShape(x, y, fb))) covered++;
+        }
+    }
+    return total ? Math.floor(covered / total * 100) : 0;
+}
+
+function rotorHitBy(ball) {
+    if (!rotor) return false;
+    return shapesTouch(ball, { x: rotor.cx, y: rotor.cy, r: 0, pts: rotorPts() });
+}
+
+function updateStageRules(dt) {
+    stageElapsed += dt;
+    itemSpawnTimer += dt;
+    if (!activeItem && itemSpawnTimer >= 11 && stagePickupCount < 3) { spawnItem(); itemSpawnTimer = 0; }
+    if (activeItem && stageElapsed - activeItem.bornAt > 12) activeItem = null; // 12秒で消える
+    if (slowTimer > 0) {
+        slowTimer = Math.max(0, slowTimer - dt);
+        if (slowTimer === 0) refreshItemButtons();
+    }
+    if (shrinkMode) {
+        areaInset = Math.min(120, stageElapsed * 2); // 1秒で2px、最大120pxまで縮む
+    }
+    if (timeLimitSec !== null) {
+        const remain = Math.max(0, Math.ceil(timeLimitSec - stageElapsed));
+        const label = document.getElementById("gimmickLabel");
+        if (label) label.textContent = "ギミック：" + gimmickName + "（残り" + remain + "秒）";
+        if (stageElapsed >= timeLimitSec && percent < targetPercent) {
+            triggerGameOver();
+        }
+    }
+    if (meltMode) {
+        for (let i = fixedBalls.length - 1; i >= 0; i--) {
+            const fb = fixedBalls[i];
+            fb.r -= 1.2 * dt; // 1秒で半径1.2ずつ溶ける
+            if (fb.r < 8) fixedBalls.splice(i, 1);
+        }
+        percent = computeUnionPercent(); // 溶けた分だけ％も減る
+        percentDisplay.textContent = percent + "%";
+    }
+}
+
+function updateBoards(dtSeconds) {
+    boardTime += dtSeconds;
+    for (const b of boards) {
+        const off = Math.sin(boardTime * b.speed + b.phase) * b.range;
+        if (b.axis === "x") { b.x = b.baseX + off; b.y = b.baseY; }
+        else { b.x = b.baseX; b.y = b.baseY + off; }
+    }
+}
+
+function updateExpandingBalls() {
+    for (let i = expandingBalls.length - 1; i >= 0; i--) {
+        let ball = expandingBalls[i];
+
+        if (ball.expanding) {
+            ball.r += 1 * timeScale;
+
+            // 敵に当たったら、そのボールだけ消す（手持ちは配置時に減らしてあるので
+            // ここでは減らさない。残り0で固定済みもなければゲームオーバー判定はループ側で行う）
+            // 判定は形に合わせる（□の角など、円近似だとすり抜けていた部分も当たる）
+            if (!debugMode) {
+                for (let enemy of enemies) {
+                    const pts = shapePoints(ball);
+                    const hit = pts
+                        ? (polygonCircleInfo(enemy.x, enemy.y, pts).inside || polygonCircleInfo(enemy.x, enemy.y, pts).dist < enemy.r)
+                        : (Math.hypot(ball.x - enemy.x, ball.y - enemy.y) < ball.r + enemy.r);
+                    if (hit) {
+                        expandingBalls.splice(i, 1);
+                        // 分裂する敵：消える代わりに小さい敵2匹になる
+                        if (enemy.kind === "split") {
+                            const mag = Math.hypot(enemy.dx, enemy.dy) || 3;
+                            const baseA = Math.atan2(enemy.dy, enemy.dx);
+                            enemies.splice(enemies.indexOf(enemy), 1);
+                            for (const off of [-0.7, 0.7]) {
+                                const a = baseA + off + Math.PI;
+                                enemies.push({
+                                    x: enemy.x, y: enemy.y,
+                                    dx: Math.cos(a) * mag, dy: Math.sin(a) * mag,
+                                    r: 7, speed: mag, kind: "small", ghost: false, warpCd: 0
+                                });
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            if (expandingBalls[i] !== ball) continue;
+
+            // 壁・斜め角・動く板/壁・作成済みの図形に触れたら固定化（形に合わせた判定）
+            // 重ねOKステージでは図形同士は重なってOK（壁や板では今まで通り止まる）
+            if (shapeHitsBoundary(ball) || solids().some(b => shapeHitsBoard(ball, b)) ||
+                rotorHitBy(ball) ||
+                (!stageOverlap && obstacleShapes().some(fb => shapesTouch(ball, fb)))) {
+                ball.expanding = false;
+            }
+        } else {
+            // 固定化処理
+            fixedBalls.push(ball);
+            score += 100;
+            // ％は「実際に塗れている面積の割合」で数える（重なりは二重に数えない）
+            percent = computeUnionPercent();
+            // アイテムを覆って固定したら効果発動
+            if (activeItem && pointInShape(activeItem.x, activeItem.y, ball)) {
+                applyItem(activeItem);
+                activeItem = null;
+                itemSpawnTimer = 0;
+            }
+            percentDisplay.textContent = percent + "%";
+            scoreDisplay.textContent = score;
+
+            expandingBalls.splice(i, 1);
+        }
+    }
+}
+
+// ---------------------------
+// 敵更新
+// ---------------------------
+function updateEnemies() {
+    const moveScale = timeScale * (slowTimer > 0 ? 0.55 : 1); // スロー中は敵がゆっくりに
+    enemies.forEach(enemy => {
+        enemy.x += enemy.dx * moveScale;
+        enemy.y += enemy.dy * moveScale;
+
+        // 画面反射（位置も内側へ戻す。めり込んだままだと毎フレーム反転して震えるため）
+        if (enemy.x - enemy.r < areaInset) { enemy.x = areaInset + enemy.r; enemy.dx = Math.abs(enemy.dx); }
+        if (enemy.x + enemy.r > canvas.width - areaInset) { enemy.x = canvas.width - areaInset - enemy.r; enemy.dx = -Math.abs(enemy.dx); }
+        if (enemy.y - enemy.r < areaInset) { enemy.y = areaInset + enemy.r; enemy.dy = Math.abs(enemy.dy); }
+        if (enemy.y + enemy.r > canvas.height - areaInset) { enemy.y = canvas.height - areaInset - enemy.r; enemy.dy = -Math.abs(enemy.dy); }
+
+        // 固定ボールに当たったら、接点の法線で反射してボールの外へ押し出す
+        // （元の縦横まるごと反転だと跳ね方がおかしく、めり込むと震え続けた）
+        for (let ball of (enemy.ghost ? [] : obstacleShapes())) {
+            const pts = shapePoints(ball);
+            if (pts) {
+                // 多角形（□など）：一番近い辺から押し出す。円近似だと角をすり抜けていた
+                const info = polygonCircleInfo(enemy.x, enemy.y, pts);
+                if (info.inside || info.dist < enemy.r) {
+                    let ux, uy;
+                    if (info.inside) {
+                        // 中に入っている時は、中心→最接近点の向きへ押し出す
+                        ux = info.x - ball.x; uy = info.y - ball.y;
+                        const len = Math.hypot(ux, uy) || 1;
+                        ux /= len; uy /= len;
+                        enemy.x = info.x + ux * enemy.r;
+                        enemy.y = info.y + uy * enemy.r;
+                    } else {
+                        ux = (enemy.x - info.x) / (info.dist || 1);
+                        uy = (enemy.y - info.y) / (info.dist || 1);
+                        enemy.x = info.x + ux * enemy.r;
+                        enemy.y = info.y + uy * enemy.r;
+                    }
+                    const dot = enemy.dx * ux + enemy.dy * uy;
+                    if (dot < 0) {
+                        enemy.dx -= 2 * dot * ux;
+                        enemy.dy -= 2 * dot * uy;
+                    }
+                }
+                continue;
+            }
+            const nx = enemy.x - ball.x;
+            const ny = enemy.y - ball.y;
+            const dist = Math.hypot(nx, ny);
+            const minDist = ball.r + enemy.r;
+            if (dist < minDist) {
+                const ux = dist > 0 ? nx / dist : 1;
+                const uy = dist > 0 ? ny / dist : 0;
+                enemy.x = ball.x + ux * minDist;
+                enemy.y = ball.y + uy * minDist;
+                const dot = enemy.dx * ux + enemy.dy * uy;
+                if (dot < 0) {
+                    enemy.dx -= 2 * dot * ux;
+                    enemy.dy -= 2 * dot * uy;
+                }
+            }
+        }
+
+        // 斜め角での反射
+        if (diagCut) {
+            const d = diagCut, W = canvas.width, H = canvas.height, k = Math.SQRT1_2;
+            const corners = [
+                { s: enemy.x + enemy.y, nx: k, ny: k, near: enemy.x < d + enemy.r && enemy.y < d + enemy.r },
+                { s: (W - enemy.x) + enemy.y, nx: -k, ny: k, near: (W - enemy.x) < d + enemy.r && enemy.y < d + enemy.r },
+                { s: enemy.x + (H - enemy.y), nx: k, ny: -k, near: enemy.x < d + enemy.r && (H - enemy.y) < d + enemy.r },
+                { s: (W - enemy.x) + (H - enemy.y), nx: -k, ny: -k, near: (W - enemy.x) < d + enemy.r && (H - enemy.y) < d + enemy.r }
+            ];
+            for (const c of corners) {
+                if (!c.near) continue;
+                const distLine = (c.s - d) / Math.SQRT2;
+                if (distLine < enemy.r) {
+                    const push = enemy.r - distLine;
+                    enemy.x += c.nx * push;
+                    enemy.y += c.ny * push;
+                    const dot = enemy.dx * c.nx + enemy.dy * c.ny;
+                    if (dot < 0) {
+                        enemy.dx -= 2 * dot * c.nx;
+                        enemy.dy -= 2 * dot * c.ny;
+                    }
+                }
+            }
+        }
+
+        // 動く板・仕切り壁での反射（円と矩形）。幽霊敵はすり抜ける
+        for (const b of (enemy.ghost ? [] : solids())) {
+            const nx = Math.max(b.x, Math.min(enemy.x, b.x + b.w));
+            const ny = Math.max(b.y, Math.min(enemy.y, b.y + b.h));
+            const ddx = enemy.x - nx, ddy = enemy.y - ny;
+            const dist = Math.hypot(ddx, ddy);
+            if (dist < enemy.r) {
+                if (dist > 0) {
+                    const ux = ddx / dist, uy = ddy / dist;
+                    enemy.x = nx + ux * enemy.r;
+                    enemy.y = ny + uy * enemy.r;
+                    const dot = enemy.dx * ux + enemy.dy * uy;
+                    if (dot < 0) {
+                        enemy.dx -= 2 * dot * ux;
+                        enemy.dy -= 2 * dot * uy;
+                    }
+                } else {
+                    // 中心が板の内側に入った場合は一番近い辺へ押し出す
+                    const left = enemy.x - b.x, right = b.x + b.w - enemy.x;
+                    const top = enemy.y - b.y, bottom = b.y + b.h - enemy.y;
+                    const m = Math.min(left, right, top, bottom);
+                    if (m === left) { enemy.x = b.x - enemy.r; enemy.dx = -Math.abs(enemy.dx); }
+                    else if (m === right) { enemy.x = b.x + b.w + enemy.r; enemy.dx = Math.abs(enemy.dx); }
+                    else if (m === top) { enemy.y = b.y - enemy.r; enemy.dy = -Math.abs(enemy.dy); }
+                    else { enemy.y = b.y + b.h + enemy.r; enemy.dy = Math.abs(enemy.dy); }
+                }
+            }
+        }
+
+        // 回る板での反射（幽霊敵はすり抜ける）
+        if (rotor && !enemy.ghost) {
+            const pts = rotorPts();
+            const info = polygonCircleInfo(enemy.x, enemy.y, pts);
+            if (info.inside || info.dist < enemy.r) {
+                let ux, uy;
+                if (info.inside) {
+                    ux = info.x - rotor.cx; uy = info.y - rotor.cy;
+                    const len = Math.hypot(ux, uy) || 1; ux /= len; uy /= len;
+                    enemy.x = info.x + ux * enemy.r; enemy.y = info.y + uy * enemy.r;
+                } else {
+                    ux = (enemy.x - info.x) / (info.dist || 1); uy = (enemy.y - info.y) / (info.dist || 1);
+                    enemy.x = info.x + ux * enemy.r; enemy.y = info.y + uy * enemy.r;
+                }
+                const dot = enemy.dx * ux + enemy.dy * uy;
+                if (dot < 0) { enemy.dx -= 2 * dot * ux; enemy.dy -= 2 * dot * uy; }
+            }
+        }
+
+        // 追いかけてくる敵：膨らみ中の形へ少しずつ向きを変える
+        if (enemy.kind === "homing" && expandingBalls.length > 0) {
+            const target = expandingBalls[expandingBalls.length - 1];
+            const speedMag = Math.hypot(enemy.dx, enemy.dy) || 1;
+            const cur = Math.atan2(enemy.dy, enemy.dx);
+            const want = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+            let diff = want - cur;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const maxTurn = 1.8 * (timeScale / 60);
+            const turn = Math.max(-maxTurn, Math.min(maxTurn, diff));
+            const na = cur + turn;
+            enemy.dx = Math.cos(na) * speedMag;
+            enemy.dy = Math.sin(na) * speedMag;
+        }
+
+        // ワープホール
+        if (warpHoles) {
+            enemy.warpCd = Math.max(0, (enemy.warpCd || 0) - timeScale / 60);
+            if (enemy.warpCd <= 0) {
+                for (let hi = 0; hi < 2; hi++) {
+                    const hole = warpHoles[hi];
+                    if (Math.hypot(enemy.x - hole.x, enemy.y - hole.y) < hole.r) {
+                        const other = warpHoles[1 - hi];
+                        const mag = Math.hypot(enemy.dx, enemy.dy) || 1;
+                        enemy.x = other.x + (enemy.dx / mag) * (other.r + enemy.r + 2);
+                        enemy.y = other.y + (enemy.dy / mag) * (other.r + enemy.r + 2);
+                        enemy.warpCd = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
+// ---------------------------
+// 描画ループ
+// ---------------------------
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // プレイエリア（斜め角がある時は八角形）。外側は濃いグレーで塗る
+    const W = canvas.width, H = canvas.height, d = diagCut;
+    const X0 = areaInset, Y0 = areaInset, X1 = W - areaInset, Y1 = H - areaInset;
+    const areaPath = () => {
+        ctx.beginPath();
+        if (d) {
+            ctx.moveTo(X0 + d, Y0); ctx.lineTo(X1 - d, Y0); ctx.lineTo(X1, Y0 + d); ctx.lineTo(X1, Y1 - d);
+            ctx.lineTo(X1 - d, Y1); ctx.lineTo(X0 + d, Y1); ctx.lineTo(X0, Y1 - d); ctx.lineTo(X0, Y0 + d);
+            ctx.closePath();
+        } else {
+            ctx.rect(X0, Y0, X1 - X0, Y1 - Y0);
+        }
+    };
+    areaPath();
+    ctx.fillStyle = "black";
+    ctx.fill();
+    ctx.strokeStyle = "#777";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    if (d || areaInset > 0) {
+        // エリア外を薄く覆って「入れない場所」だと分かるようにする
+        ctx.beginPath();
+        ctx.rect(0, 0, W, H);
+        if (d) {
+            ctx.moveTo(X0 + d, Y0); ctx.lineTo(X1 - d, Y0); ctx.lineTo(X1, Y0 + d); ctx.lineTo(X1, Y1 - d);
+            ctx.lineTo(X1 - d, Y1); ctx.lineTo(X0 + d, Y1); ctx.lineTo(X0, Y1 - d); ctx.lineTo(X0, Y0 + d);
+            ctx.closePath();
+        } else {
+            ctx.rect(X0, Y0, X1 - X0, Y1 - Y0);
+        }
+        ctx.fillStyle = "rgba(70,70,90,0.55)";
+        ctx.fill("evenodd");
+    }
+
+    // 中央ブロック
+    if (stageBlock) {
+        drawCircle(stageBlock.x, stageBlock.y, stageBlock.r, "#555");
+        ctx.strokeStyle = "#999";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(stageBlock.x, stageBlock.y, stageBlock.r, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+
+    // ワープホール
+    if (warpHoles) {
+        const holeColors = ["#3aa0ff", "#c04dff"];
+        warpHoles.forEach((hole, i) => {
+            ctx.strokeStyle = holeColors[i];
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.arc(hole.x, hole.y, hole.r, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = "rgba(20,20,40,0.9)";
+            ctx.beginPath();
+            ctx.arc(hole.x, hole.y, hole.r - 4, 0, Math.PI * 2);
+            ctx.fill();
+        });
+    }
+
+    // 回る板
+    if (rotor) {
+        const pts = rotorPts();
+        ctx.beginPath();
+        pts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        ctx.closePath();
+        ctx.fillStyle = "#c98a2d";
+        ctx.fill();
+        ctx.strokeStyle = "#8a5a14";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        drawCircle(rotor.cx, rotor.cy, 9, "#8a5a14");
+    }
+
+    // 動く板・仕切り壁
+    for (const b of solids()) {
+        ctx.fillStyle = b.isWall ? "#7a7f8c" : "#c98a2d";
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeStyle = b.isWall ? "#565b66" : "#8a5a14";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        ctx.fillStyle = "rgba(0,0,0,0.35)";
+        ctx.beginPath();
+        ctx.arc(b.x + 14, b.y + b.h / 2, 4, 0, Math.PI * 2);
+        ctx.arc(b.x + b.w - 14, b.y + b.h / 2, 4, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    fixedBalls.forEach(ball => drawShape(ball, "blue"));
+    expandingBalls.forEach(ball => drawShape(ball, "green"));
+    enemies.forEach(enemy => {
+        const colors = { normal: "red", big: "#b3001b", small: "#ff8c1a", ghost: "#e8e4ff", homing: "#ff4dd2", split: "#b04df0" };
+        if (enemy.ghost) ctx.globalAlpha = 0.55;
+        drawCircle(enemy.x, enemy.y, enemy.r, colors[enemy.kind] || "red");
+        ctx.globalAlpha = 1;
+    });
+
+    // 暗闇：明かりの場所がゆっくり動く。その周りだけ明るい
+    if (darkMode && !gameOver) {
+        const light = darkLightPos();
+        ctx.beginPath();
+        ctx.rect(0, 0, W, H);
+        ctx.arc(light.x, light.y, 130, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(0,0,0,0.87)";
+        ctx.fill("evenodd");
+    }
+
+    // アイテム
+    if (activeItem) {
+        const st = ITEM_STYLE[activeItem.type];
+        const pulse = 16 + Math.sin(boardTime * 4) * 2;
+        ctx.beginPath();
+        ctx.arc(activeItem.x, activeItem.y, pulse, 0, Math.PI * 2);
+        ctx.fillStyle = st.color;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.85)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#222";
+        ctx.font = "bold 12px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(st.label, activeItem.x, activeItem.y + 4);
+        ctx.textAlign = "left";
+    }
+
+    // アイテム効果の浮き文字
+    floaters = floaters.filter(f => boardTime - f.t0 < 1.2);
+    for (const f of floaters) {
+        const age = boardTime - f.t0;
+        ctx.globalAlpha = Math.max(0, 1 - age / 1.2);
+        ctx.fillStyle = "#ffe066";
+        ctx.font = "bold 20px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(f.text, f.x, f.y - age * 30);
+        ctx.textAlign = "left";
+        ctx.globalAlpha = 1;
+    }
+
+    if (gameOver) {
+        ctx.fillStyle = "rgba(0,0,0,0.6)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "white";
+        ctx.font = "48px Arial";
+        ctx.fillText("GAME OVER", canvas.width / 2 - 120, canvas.height / 2);
+    }
+}
+
+// ---------------------------
+// ゲームループ
+// ---------------------------
+function startLoop() {
+    if (loopRunning) return; // スタート連打などでループが二重に走ると全部倍速になるため
+    loopRunning = true;
+    lastTimestamp = 0;
+    requestAnimationFrame(gameLoop);
+}
+
+function gameLoop(timestamp) {
+    if (paused) { requestAnimationFrame(gameLoop); return; }
+    if (!gameOver) {
+        if (lastTimestamp && timestamp) {
+            timeScale = Math.min(Math.max((timestamp - lastTimestamp) / (1000 / 60), 0), 3);
+        } else {
+            timeScale = 1;
+        }
+        if (timestamp) lastTimestamp = timestamp;
+        updateBoards(timeScale / 60);
+        updateStageRules(timeScale / 60);
+        updateExpandingBalls();
+        updateEnemies();
+        draw();
+
+        // クリア判定 → クリア画面を出して止まる（次のステージはボタンで進む）
+        if (percent >= targetPercent) {
+            stageClear();
+            draw();
+            loopRunning = false;
+            return;
+        }
+        if (balls <= 0 && expandingBalls.length === 0 && percent < targetPercent) {
+            triggerGameOver();
+        }
+
+        requestAnimationFrame(gameLoop);
+    } else {
+        loopRunning = false;
+        draw();
+    }
+}
+
+// ---------------------------
+// ゲームオーバー
+// ---------------------------
+const gameOverPanel = document.getElementById("gameOverPanel");
+const retryButton = document.getElementById("retryButton");
+const restartButton = document.getElementById("restartButton");
+
+function triggerGameOver() {
+    if (gameOver) return;
+    gameOver = true;
+
+    setTimeout(() => {
+        document.getElementById("finalScore").textContent = score;
+        document.getElementById("finalLevel").textContent = level;
+        gameOverPanel.hidden = false;
+    }, 200);
+}
+
+retryButton.addEventListener("click", () => {
+    startStage(level, scoreAtStageStart, true); // リトライ: 同じステージ・速度維持・スコアはステージ開始時に戻す
+});
+
+restartButton.addEventListener("click", () => {
+    startStage(1, 0); // ステージ1から
+});
+
+// ---------------------------
+// ステージ進行
+// ---------------------------
+const stageTitleEl = document.getElementById("stageTitle");
+const stageStarsEl = document.getElementById("stageStars");
+const stageClearPanel = document.getElementById("stageClearPanel");
+const stageSelectPanel = document.getElementById("stageSelectPanel");
+const stageGridEl = document.getElementById("stageGrid");
+
+function starText(n) { return "★".repeat(n) + "☆".repeat(3 - n); }
+
+function updateStageHeader() {
+    stageTitleEl.textContent = "ステージ " + level + (stageFlags.boss ? "（高難易度！）" : "") + (stageFlags.debut ? "（NEWギミック）" : "");
+    stageStarsEl.textContent = progress.stars[level] ? starText(progress.stars[level]) : "";
+}
+
+function refreshShapeBar() {
+    document.querySelectorAll("[data-shape]").forEach(btn => {
+        const shape = btn.dataset.shape;
+        const locked = stageShapeOnly ? (shape !== stageShapeOnly) : (SHAPES[shape].unlock > progress.unlocked);
+        btn.disabled = locked;
+        btn.setAttribute("aria-pressed", shape === selectedShape ? "true" : "false");
+        if (locked) btn.title = "ステージ" + SHAPES[shape].unlock + "で解放";
+    });
+}
+document.querySelectorAll("[data-shape]").forEach(btn => {
+    btn.addEventListener("click", () => {
+        selectedShape = btn.dataset.shape;
+        saveProgress();
+        refreshShapeBar();
+    });
+});
+
+function startStage(n, scoreValue, keepSpeed = false) {
+    level = n;
+    score = scoreValue;
+    scoreAtStageStart = scoreValue;
+    stageClearPanel.hidden = true;
+    gameOverPanel.hidden = true;
+    stageSelectPanel.hidden = true;
+    paused = false;
+    resetGame(false, keepSpeed);
+    saveProgress();
+    startLoop();
+}
+
+function stageClear() {
+    gameOver = true;
+    // 星：残りボールが初期の半分以上で★★★、1個以上で★★、0個で★
+    const stars = balls >= Math.ceil(initialBalls / 2) ? 3 : (balls >= 1 ? 2 : 1);
+    if (!progress.stars[level] || progress.stars[level] < stars) progress.stars[level] = stars;
+    progress.unlocked = Math.max(progress.unlocked, level + 1);
+    saveProgress();
+    updateStageHeader();
+    refreshShapeBar();
+    document.getElementById("clearStars").textContent = starText(stars);
+    document.getElementById("clearScore").textContent = score;
+    setTimeout(() => { stageClearPanel.hidden = false; }, 250);
+}
+
+document.getElementById("nextStageButton").addEventListener("click", () => startStage(level + 1, score));
+
+// テスト用：その場でクリア扱いにする（確認が済んだらボタンごと消してよい）
+const itemEnemyButton = document.getElementById("itemEnemyButton");
+const itemSlowButton = document.getElementById("itemSlowButton");
+const itemBallButton = document.getElementById("itemBallButton");
+
+function refreshItemButtons() {
+    if (!itemEnemyButton) return;
+    itemEnemyButton.textContent = "敵-1（×" + itemStock.enemy + "）";
+    itemEnemyButton.disabled = itemStock.enemy <= 0 || enemies.length <= enemyFloor();
+    itemSlowButton.textContent = "スロー（×" + itemStock.slow + "）";
+    itemSlowButton.disabled = itemStock.slow <= 0 || slowTimer > 0;
+    itemBallButton.textContent = "ボール+1（×" + itemStock.ball + "）";
+    itemBallButton.disabled = itemStock.ball <= 0;
+}
+
+itemEnemyButton.addEventListener("click", () => {
+    if (itemStock.enemy <= 0) return;
+    const removed = tryRemoveEnemy();
+    if (!removed) { refreshItemButtons(); return; }
+    itemStock.enemy--;
+    saveProgress();
+    floaters.push({ x: removed.x, y: removed.y, text: "敵-1！", t0: boardTime });
+    refreshItemButtons();
+});
+itemSlowButton.addEventListener("click", () => {
+    if (itemStock.slow <= 0 || slowTimer > 0) return;
+    itemStock.slow--;
+    saveProgress();
+    slowTimer = 10;
+    floaters.push({ x: canvas.width / 2, y: 110, text: "スロー10秒！", t0: boardTime });
+    refreshItemButtons();
+});
+itemBallButton.addEventListener("click", () => {
+    if (itemStock.ball <= 0) return;
+    itemStock.ball--;
+    saveProgress();
+    balls++;
+    ballsDisplay.textContent = balls;
+    floaters.push({ x: canvas.width / 2, y: 110, text: "ボール+1！", t0: boardTime });
+    refreshItemButtons();
+});
+
+const debugModeButton = document.getElementById("debugModeButton");
+debugModeButton.addEventListener("click", () => {
+    debugMode = !debugMode;
+    debugModeButton.setAttribute("aria-pressed", debugMode ? "true" : "false");
+    debugModeButton.textContent = debugMode ? "デバッグ：消えない ON" : "デバッグ：消えない OFF";
+});
+
+document.getElementById("testClearButton").addEventListener("click", () => {
+    if (gameOver) return;
+    percent = targetPercent;
+    percentDisplay.textContent = percent + "%";
+    stageClear();
+});
+document.getElementById("replayStageButton").addEventListener("click", () => startStage(level, scoreAtStageStart));
+document.getElementById("clearSelectButton").addEventListener("click", () => { stageClearPanel.hidden = true; openStageSelect(); });
+document.getElementById("overSelectButton").addEventListener("click", () => { gameOverPanel.hidden = true; openStageSelect(); });
+document.getElementById("stageSelectButton").addEventListener("click", openStageSelect);
+document.getElementById("closeSelectButton").addEventListener("click", () => {
+    stageSelectPanel.hidden = true;
+    paused = false;
+});
+
+function openStageSelect() {
+    paused = true;
+    stageGridEl.innerHTML = "";
+    for (let n = 1; n <= progress.unlocked; n++) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.innerHTML = n + '<span class="gs">' + (progress.stars[n] ? starText(progress.stars[n]) : "　") + "</span>";
+        b.addEventListener("click", () => startStage(n, 0));
+        stageGridEl.appendChild(b);
+    }
+    stageSelectPanel.hidden = false;
+}
+
+// ---------------------------
+// スタートボタン
+// ---------------------------
+startButton.addEventListener("click", () => {
+    startStage(level, scoreAtStageStart); // 今のステージを最初から
+});
+
+// 初期表示：保存された続きのステージをセット（スタートはボタン待ち）
+level = progress.current || 1;
+score = 0;
+scoreAtStageStart = 0;
+resetGame();
+
+// ---------------------------
+// ボール操作
+// ---------------------------
+// 画面上の座標 → キャンバス内座標（スマホで縮小表示されてもズレないよう比率で換算）
+function toCanvasPoint(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+        x: (clientX - rect.left) * canvas.width / rect.width,
+        y: (clientY - rect.top) * canvas.height / rect.height
+    };
+}
+
+function placeBall(clientX, clientY) {
+    if (!gameOver && balls > 0) {
+        const p = toCanvasPoint(clientX, clientY);
+        lastPointer = { x: p.x, y: p.y };
+        if (!pointInArea(p.x, p.y)) return; // 斜め角の外・縮んだ部屋の外には置けない
+        if (stageBlock && pointInShape(p.x, p.y, stageBlock)) return; // 中央ブロックの上には置けない
+        if (rotor && pointInPolygon(p.x, p.y, rotorPts())) return; // 回る板の上には置けない
+        if (!stageOverlap) {
+            if (fixedBalls.some(fb => pointInShape(p.x, p.y, fb))) return; // 既に埋めた領域には置けない
+            if (expandingBalls.some(eb => pointInShape(p.x, p.y, eb))) return; // 膨らみ中の形の中にも置けない
+        }
+        if (solids().some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)) return; // 板・仕切り壁の上には置けない
+        expandingBalls.push({ x: p.x, y: p.y, r: 5, expanding: true, shape: selectedShape });
+        balls--;
+        ballsDisplay.textContent = balls;
+    }
+}
+
+function releaseBall() {
+    if (!gameOver && expandingBalls.length > 0) {
+        expandingBalls[expandingBalls.length - 1].expanding = false;
+    }
+}
+
+canvas.addEventListener("mousedown", (e) => placeBall(e.clientX, e.clientY));
+canvas.addEventListener("mouseup", releaseBall);
+
+// スマホ対応：タップ長押しで膨らませ、離すと固定（マウス操作と同じ動き）
+canvas.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    placeBall(t.clientX, t.clientY);
+}, { passive: false });
+
+canvas.addEventListener("touchend", (e) => {
+    e.preventDefault();
+    releaseBall();
+}, { passive: false });
+
+canvas.addEventListener("touchcancel", () => releaseBall());

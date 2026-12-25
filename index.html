@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Zone ステージ</title>
+    <meta name="description" content="タップでボールを膨らませて陣地を広げるゲーム。赤い敵に当たらないように目標パーセントを目指そう。">
+    <meta name="theme-color" content="#000000">
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="apple-mobile-web-app-title" content="Zone">
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="game-container">
+        <div id="stage-header">
+            <span id="stageTitle">ステージ 1</span>
+            <span id="stageStars" aria-label="獲得スター"></span>
+            <span id="gimmickLabel"></span>
+            <button id="stageSelectButton" type="button">ステージ選択</button>
+        </div>
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div id="shape-bar" role="group" aria-label="ふくらませる形">
+            <button type="button" data-shape="circle">● まる</button>
+            <button type="button" data-shape="triangle">▽ さんかく</button>
+            <button type="button" data-shape="square">■ しかく</button>
+            <button type="button" data-shape="diamond">◆ ひしがた</button>
+            <button type="button" data-shape="star">★ ほし</button>
+        </div>
+        <div id="ui-panel">
+            <p>LEVEL: <span id="level">1</span></p>
+            <p>BALLS: <span id="balls">3</span></p>
+            <p>PERCENT: <span id="percent">0%</span>/<span id="targetPercent">55%</span></p>
+            <p>SCORE: <span id="score">0</span></p>
+            <button id="startButton">このステージを最初から</button>
+            <button id="testClearButton" type="button">テスト用クリア</button>
+            <button id="debugModeButton" type="button" aria-pressed="false">デバッグ：消えない OFF</button>
+            <button id="itemEnemyButton" type="button" class="itemUseButton">敵-1（×2）</button>
+            <button id="itemSlowButton" type="button" class="itemUseButton">スロー（×1）</button>
+            <button id="itemBallButton" type="button" class="itemUseButton">ボール+1（×1）</button>
+        </div>
+    </div>
+    <div id="stageClearPanel" hidden>
+        <div class="go-box">
+            <p class="go-title">ステージクリア！</p>
+            <p class="clear-stars" id="clearStars">★☆☆</p>
+            <p class="go-score">SCORE: <span id="clearScore">0</span></p>
+            <div class="go-buttons">
+                <button id="nextStageButton" type="button">次のステージへ</button>
+                <button id="replayStageButton" type="button">もう一度</button>
+                <button id="clearSelectButton" type="button">ステージ選択</button>
+            </div>
+        </div>
+    </div>
+    <div id="stageSelectPanel" hidden>
+        <div class="go-box">
+            <p class="go-title">ステージ選択</p>
+            <div id="stageGrid"></div>
+            <div class="go-buttons">
+                <button id="closeSelectButton" type="button">とじる</button>
+            </div>
+        </div>
+    </div>
+    <div id="gameOverPanel" hidden>
+        <div class="go-box">
+            <p class="go-title">GAME OVER</p>
+            <p class="go-score">LEVEL: <span id="finalLevel">1</span>　SCORE: <span id="finalScore">0</span></p>
+            <div class="go-buttons">
+                <button id="retryButton" type="button">リトライ（同じステージ）</button>
+                <button id="restartButton" type="button">ステージ1から</button>
+                <button id="overSelectButton" type="button">ステージ選択</button>
+            </div>
+        </div>
+    </div>
+    <button id="pwa-install" type="button" hidden>📲 アプリとしてインストール</button>
+
+    <script src="script.js"></script>
+    <script>
+    (function(){
+      if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+        window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+      }
+      var deferred = null;
+      var btn = document.getElementById('pwa-install');
+      window.addEventListener('beforeinstallprompt', function(e){
+        e.preventDefault(); deferred = e; btn.hidden = false;
+      });
+      btn.addEventListener('click', function(){
+        if (!deferred) return;
+        deferred.prompt();
+        deferred.userChoice.finally(function(){ deferred = null; btn.hidden = true; });
+      });
+      window.addEventListener('appinstalled', function(){ btn.hidden = true; });
+    })();
+    </script>
+</body>
+</html>
