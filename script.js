@@ -99,6 +99,8 @@ function applyItem(item) {
     const key = ITEM_STOCK_KEY[item.type];
     itemStock[key]++;
     stagePickupCount++;
+    runStats.pickups++;
+    sfx("pickup");
     saveProgress();
     refreshItemButtons();
     floaters.push({ x: item.x, y: item.y, text: ITEM_STYLE[item.type].label + " ゲット！", t0: boardTime });
@@ -374,11 +376,11 @@ let initialBalls = 3;
 
 // ふくらませる形と、その形が使えるようになるステージ
 const SHAPES = {
-    circle:   { unlock: 1 },
-    triangle: { unlock: 2 },
-    square:   { unlock: 4 },
-    diamond:  { unlock: 6 },
-    star:     { unlock: 8 }
+    circle:   { unlock: 1, growth: 1.25, scoreMul: 1.0, trait: "● まる：膨らむのが速い" },
+    triangle: { unlock: 2, growth: 0.95, scoreMul: 1.3, trait: "▽ さんかく：スコア1.3倍" },
+    square:   { unlock: 4, growth: 1.0,  scoreMul: 1.0, trait: "■ しかく：バランス型" },
+    diamond:  { unlock: 6, growth: 0.9,  scoreMul: 1.1, trait: "◆ ひしがた：ニアミス判定が広い" },
+    star:     { unlock: 8, growth: 0.8,  scoreMul: 1.5, trait: "★ ほし：遅いけどスコア1.5倍＆コンボ+2" }
 };
 let selectedShape = "circle";
 
@@ -393,6 +395,10 @@ try {
 } catch {}
 if (!progress.stamina) progress.stamina = { v: 5, t: Date.now() };
 if (!progress.itemTutSeen) progress.itemTutSeen = {};
+if (!progress.missions) progress.missions = {};
+if (!progress.theme) progress.theme = "murasaki";
+if (progress.sound === undefined) progress.sound = true;
+if (!progress.endlessBest) progress.endlessBest = { percent: 0, score: 0 };
 if (progress.stars[level] === undefined && SHAPES[progress.shape]) selectedShape = progress.shape;
 if (SHAPES[selectedShape] && SHAPES[selectedShape].unlock > progress.unlocked) selectedShape = "circle";
 function saveProgress() {
@@ -444,6 +450,229 @@ const ITEM_TUTORIALS = {
     }
 };
 let forcedItemType = null; // チュートリアル等で最初の出現アイテムを指定する
+
+// ---------------------------
+// ゲーム性アップの仕組み（コンボ／ニアミス／ジャスト／囲い込み／ミッション／テーマ／音／エンドレス）
+// ---------------------------
+let combo = 0;
+let runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0 };
+let capturedCells = new Set(); // 囲い込みで確保したマス（"i,j"、8pxグリッド）
+let particles = [];
+let endlessMode = false;
+let endlessLives = 3;
+let endlessSpawnTimer = 0;
+
+const MISSION_DEFS = {
+    noMiss:   { label: "敵に当たらずクリア", check: (s) => s.misses === 0 },
+    time90:   { label: "90秒以内にクリア",   check: (s, t) => t <= 90 },
+    combo5:   { label: "5コンボ達成",         check: (s) => s.maxCombo >= 5 },
+    capture1: { label: "囲い込み1回",         check: (s) => s.captures >= 1 },
+    just2:    { label: "ジャスト2回",         check: (s) => s.justs >= 2 },
+    pickup2:  { label: "アイテム2個ゲット",   check: (s) => s.pickups >= 2 },
+    near3:    { label: "ニアミス3回",         check: (s) => s.nearMisses >= 3 }
+};
+const MISSION_ROT = ["combo5", "capture1", "just2", "pickup2", "near3"];
+const MISSION_REWARD = ["enemy", "slow", "ball"]; // ミッションの並び順に対応する報酬アイテム
+function missionsForStage(n) { return ["noMiss", "time90", MISSION_ROT[n % MISSION_ROT.length]]; }
+
+const THEMES = [
+    { id: "murasaki", name: "むらさき", need: 0,  fixed: "blue",    exp: "green",   bg: "radial-gradient(circle at 50% 30%, #4b2a85, #17102e)" },
+    { id: "yuyake",   name: "ゆうやけ", need: 15, fixed: "#ff7a3c", exp: "#ffd23c", bg: "radial-gradient(circle at 50% 30%, #a03d5c, #2e1020)" },
+    { id: "uchu",     name: "うちゅう", need: 30, fixed: "#3cd6ff", exp: "#7affc9", bg: "radial-gradient(circle at 50% 30%, #123a6e, #050914)" }
+];
+function totalStars() { return Object.values(progress.stars || {}).reduce((a, b) => a + b, 0); }
+function currentTheme() { return THEMES.find(t => t.id === progress.theme) || THEMES[0]; }
+function applyTheme() {
+    const t = currentTheme();
+    if (typeof document !== "undefined" && document.body) document.body.style.background = t.bg;
+    renderThemeButtons();
+}
+function renderThemeButtons() {
+    const box = document.getElementById("themeButtons");
+    if (!box) return;
+    box.innerHTML = "";
+    const total = totalStars();
+    for (const t of THEMES) {
+        const b = document.createElement("button");
+        b.type = "button";
+        const locked = total < t.need;
+        b.textContent = t.name + (t.need ? "（★" + t.need + "）" : "");
+        b.disabled = locked;
+        if (currentTheme().id === t.id) b.setAttribute("aria-pressed", "true");
+        b.addEventListener("click", () => { progress.theme = t.id; saveProgress(); applyTheme(); });
+        box.appendChild(b);
+    }
+}
+
+// 効果音（WebAudioの簡単なビープ）と振動
+let audioCtx = null;
+function ensureAudio() {
+    try {
+        if (!audioCtx) {
+            const AC = typeof window !== "undefined" ? (window.AudioContext || window.webkitAudioContext) : null;
+            if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    } catch {}
+}
+function beep(freq, dur = 0.08, type = "square", delay = 0, vol = 0.04) {
+    if (progress.sound === false || !audioCtx) return;
+    try {
+        const t0 = audioCtx.currentTime + delay;
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type; o.frequency.value = freq;
+        g.gain.setValueAtTime(vol, t0);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t0); o.stop(t0 + dur + 0.02);
+    } catch {}
+}
+function sfx(name) {
+    if (progress.sound === false) return;
+    ensureAudio();
+    if (!audioCtx) return;
+    if (name === "fix") { beep(520, 0.07); beep(780, 0.06, "square", 0.05); }
+    else if (name === "destroy") { beep(150, 0.22, "sawtooth", 0, 0.06); }
+    else if (name === "near") { beep(1250, 0.05, "square", 0, 0.03); }
+    else if (name === "pickup") { beep(660, 0.06); beep(990, 0.08, "square", 0.06); }
+    else if (name === "capture") { beep(440, 0.08); beep(880, 0.12, "square", 0.07); }
+    else if (name === "just") { beep(880, 0.06); beep(1320, 0.08, "square", 0.05); }
+    else if (name === "clear") { [523, 659, 784, 1046].forEach((f, i) => beep(f, 0.12, "square", i * 0.09, 0.05)); }
+}
+function buzz(pattern) {
+    try { if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(pattern); } catch {}
+}
+
+function spawnParticles(x, y, color, n = 12) {
+    for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = 0.8 + Math.random() * 2.4;
+        particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.45 + Math.random() * 0.3, t: 0, color });
+    }
+}
+function updateParticles(dt) {
+    for (const pt of particles) { pt.t += dt; pt.x += pt.vx * dt * 60; pt.y += pt.vy * dt * 60; }
+    particles = particles.filter(pt => pt.t < pt.life);
+}
+
+function updateComboUI() {
+    const el = document.getElementById("comboDisplay");
+    if (!el) return;
+    if (combo >= 2) { el.hidden = false; el.textContent = combo + "コンボ！"; }
+    else el.hidden = true;
+}
+function updateMissionLine() {
+    const el = document.getElementById("missionLine");
+    if (!el) return;
+    if (endlessMode) { el.textContent = "エンドレス：ミスあと" + endlessLives + "回／敵は15秒ごとに増える"; return; }
+    const done = progress.missions[level] || [];
+    el.textContent = "ミッション：" + missionsForStage(level).map(id => (done.includes(id) ? "✓" : "・") + MISSION_DEFS[id].label).join("　");
+}
+function updateShapeTrait() {
+    const el = document.getElementById("shapeTrait");
+    if (el && SHAPES[selectedShape]) el.textContent = SHAPES[selectedShape].trait;
+}
+
+// 固定した形の、壁・他の形・障害物までの最小の隙間（ジャスト判定用）
+function gapToNearest(ball) {
+    const r = ball.r;
+    let gap = Math.min(
+        ball.x - r - areaInset, canvas.width - areaInset - (ball.x + r),
+        ball.y - r - areaInset, canvas.height - areaInset - (ball.y + r));
+    for (const fb of fixedBalls) {
+        if (fb === ball) continue;
+        gap = Math.min(gap, Math.hypot(ball.x - fb.x, ball.y - fb.y) - r - fb.r);
+    }
+    if (stageBlock) gap = Math.min(gap, Math.hypot(ball.x - stageBlock.x, ball.y - stageBlock.y) - r - stageBlock.r);
+    for (const b of solids()) {
+        const nx = Math.max(b.x, Math.min(ball.x, b.x + b.w));
+        const ny = Math.max(b.y, Math.min(ball.y, b.y + b.h));
+        gap = Math.min(gap, Math.hypot(ball.x - nx, ball.y - ny) - r);
+    }
+    return gap;
+}
+
+// 囲い込み判定：固定した形と壁で仕切られた領域のうち、敵がいない領域は確保。
+// 敵がいても十分狭いポケットなら、その敵ごと囲い込み成功にする
+function enclosureCheck() {
+    const step = 8;
+    const nx = Math.ceil(canvas.width / step), ny = Math.ceil(canvas.height / step);
+    const idx = (i, j) => j * nx + i;
+    const blocked = new Uint8Array(nx * ny);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const x = i * step + step / 2, y = j * step + step / 2;
+        if (!pointInArea(x, y)) { blocked[idx(i, j)] = 1; continue; }
+        if (fixedBalls.some(fb => pointInShape(x, y, fb))) blocked[idx(i, j)] = 1;
+        else if (stageBlock && pointInShape(x, y, stageBlock)) blocked[idx(i, j)] = 1;
+        else if (walls.some(w => x >= w.x && x <= w.x + w.w && y >= w.y && y <= w.y + w.h)) blocked[idx(i, j)] = 1;
+    }
+    const comp = new Int32Array(nx * ny).fill(-1);
+    let compCount = 0;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const start = idx(i, j);
+        if (blocked[start] || comp[start] >= 0) continue;
+        const cells = [];
+        const queue = [start];
+        comp[start] = compCount;
+        while (queue.length) {
+            const c = queue.pop();
+            cells.push(c);
+            const ci = c % nx, cj = (c / nx) | 0;
+            for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const i2 = ci + di, j2 = cj + dj;
+                if (i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny) continue;
+                const k = idx(i2, j2);
+                if (!blocked[k] && comp[k] < 0) { comp[k] = compCount; queue.push(k); }
+            }
+        }
+        // この領域にいる敵（幽霊はすり抜けるので数えない）
+        const inside = enemies.filter(e => !e.ghost && comp[idx(Math.min(nx - 1, Math.max(0, Math.floor(e.x / step))), Math.min(ny - 1, Math.max(0, Math.floor(e.y / step))))] === compCount);
+        if (inside.length === 0 || cells.length <= 200) {
+            for (const c of cells) capturedCells.add((c % nx) + "," + ((c / nx) | 0));
+            for (const e of inside) {
+                enemies.splice(enemies.indexOf(e), 1);
+                runStats.captures++;
+                score += 150;
+                floaters.push({ x: e.x, y: e.y, text: "囲い込み！+150", t0: boardTime });
+                spawnParticles(e.x, e.y, "#ffe066", 14);
+            }
+        }
+        compCount++;
+    }
+}
+
+// 膨らみ中の形が敵に壊された時
+function onBallDestroyed(ball) {
+    combo = 0;
+    updateComboUI();
+    runStats.misses++;
+    sfx("destroy");
+    buzz([60, 40, 60]);
+    spawnParticles(ball.x, ball.y, "#ff5a5a", 12);
+    if (endlessMode) {
+        endlessLives--;
+        floaters.push({ x: canvas.width / 2, y: 110, text: "ミス！あと" + endlessLives + "回", t0: boardTime });
+        updateMissionLine();
+        if (endlessLives <= 0) triggerGameOver();
+    }
+}
+
+function spawnEndlessEnemy() {
+    const speed = Math.min(3 + percent / 25, 7);
+    let ex = 60, ey = 60;
+    for (let tries = 0; tries < 30; tries++) {
+        ex = Math.random() * (canvas.width - 40) + 20;
+        ey = Math.random() * (canvas.height - 40) + 20;
+        if (pointInArea(ex, ey) && !fixedBalls.some(fb => pointInShape(ex, ey, fb))) break;
+    }
+    enemies.push({
+        x: ex, y: ey,
+        dx: (Math.random() > 0.5 ? 1 : -1) * speed, dy: (Math.random() > 0.5 ? 1 : -1) * speed,
+        r: 10, speed, kind: "normal", ghost: false, warpCd: 0
+    });
+    floaters.push({ x: canvas.width / 2, y: 80, text: "敵が増えた！", t0: boardTime });
+}
 
 // スタミナ制：最大5、ステージ開始で1消費、3分に1回復。デバッグ中は無制限
 const STAMINA_MAX = 5;
@@ -530,9 +759,25 @@ function resetGame(fullReset = false, keepSpeed = false) {
     expandingBalls = [];
     fixedBalls = [];
     enemies = [];
+    capturedCells = new Set();
+    particles = [];
+    combo = 0;
+    runStats = { misses: 0, maxCombo: 0, pickups: 0, justs: 0, captures: 0, nearMisses: 0 };
+    endlessLives = 3;
+    endlessSpawnTimer = 0;
     buildGimmicks(level);
+    if (endlessMode) {
+        // エンドレスはギミックなしの素のフィールド
+        boards = []; walls = []; diagCut = 0; stageBlock = null; rotor = null; warpHoles = null;
+        enemyMix = null; stageOverlap = false; meltMode = false; timeLimitSec = null;
+        stageShapeOnly = null; shrinkMode = false; darkMode = false; areaInset = 0;
+        gimmickName = "エンドレス";
+        const label = document.getElementById("gimmickLabel");
+        if (label) label.textContent = "ギミック：エンドレス";
+    }
 
     const params = stageParams(level);
+    if (endlessMode) { params.target = 101; params.balls = 99; params.enemyCount = 3; params.speed = 3; params.debut = false; params.boss = false; }
     stageFlags = { debut: params.debut, boss: params.boss };
     stageEnemyMax = params.enemyCount;
     targetPercent = params.target;
@@ -582,9 +827,11 @@ function resetGame(fullReset = false, keepSpeed = false) {
     refreshItemButtons();
     gameOver = false;
 
-    levelDisplay.textContent = level;
+    levelDisplay.textContent = endlessMode ? "∞" : level;
     updateStageHeader();
     refreshShapeBar();
+    updateComboUI();
+    updateMissionLine();
     ballsDisplay.textContent = balls;
     percentDisplay.textContent = percent + "%";
     targetPercentDisplay.textContent = targetPercent + "%";
@@ -629,6 +876,7 @@ function computeUnionPercent() {
             if (!pointInArea(x, y)) continue;
             total++;
             if (fixedBalls.some(fb => pointInShape(x, y, fb))) covered++;
+            else if (capturedCells.has(Math.floor(x / step) + "," + Math.floor(y / step))) covered++;
         }
     }
     return total ? Math.floor(covered / total * 100) : 0;
@@ -653,6 +901,14 @@ function updateSlowUI() {
 function updateStageRules(dt) {
     stageElapsed += dt;
     updateSlowUI();
+    updateParticles(dt);
+    if (endlessMode) {
+        endlessSpawnTimer += dt;
+        if (endlessSpawnTimer >= 15 && enemies.length < 14) {
+            endlessSpawnTimer = 0;
+            spawnEndlessEnemy();
+        }
+    }
     itemSpawnTimer += dt;
     if (!activeItem && itemSpawnTimer >= 11 && stagePickupCount < 3) { spawnItem(); itemSpawnTimer = 0; }
     if (activeItem && stageElapsed - activeItem.bornAt > 12) activeItem = null; // 12秒で消える
@@ -696,7 +952,7 @@ function updateExpandingBalls() {
         let ball = expandingBalls[i];
 
         if (ball.expanding) {
-            ball.r += 1 * timeScale;
+            ball.r += (SHAPES[ball.shape] ? SHAPES[ball.shape].growth : 1) * timeScale;
 
             // 敵に当たったら、そのボールだけ消す（手持ちは配置時に減らしてあるので
             // ここでは減らさない。残り0で固定済みもなければゲームオーバー判定はループ側で行う）
@@ -704,11 +960,28 @@ function updateExpandingBalls() {
             if (!debugMode) {
                 for (let enemy of enemies) {
                     const pts = shapePoints(ball);
+                    const info = pts ? polygonCircleInfo(enemy.x, enemy.y, pts) : null;
                     const hit = pts
-                        ? (polygonCircleInfo(enemy.x, enemy.y, pts).inside || polygonCircleInfo(enemy.x, enemy.y, pts).dist < enemy.r)
+                        ? (info.inside || info.dist < enemy.r)
                         : (Math.hypot(ball.x - enemy.x, ball.y - enemy.y) < ball.r + enemy.r);
+                    // ニアミス：当たってはいないがギリギリをかすめたらボーナス（形ごとに1回ずつ）
+                    if (!hit && ball.nearSet && !ball.nearSet.has(enemy)) {
+                        const surf = pts
+                            ? (info.inside ? -1 : info.dist - enemy.r)
+                            : (Math.hypot(ball.x - enemy.x, ball.y - enemy.y) - ball.r - enemy.r);
+                        const thr = ball.shape === "diamond" ? 30 : 18;
+                        if (surf > 0 && surf <= thr) {
+                            ball.nearSet.add(enemy);
+                            runStats.nearMisses++;
+                            score += 30;
+                            scoreDisplay.textContent = score;
+                            floaters.push({ x: enemy.x, y: enemy.y - 16, text: "あぶない！+30", t0: boardTime });
+                            sfx("near");
+                        }
+                    }
                     if (hit) {
                         expandingBalls.splice(i, 1);
+                        onBallDestroyed(ball);
                         // 分裂する敵：消える代わりに小さい敵2匹になる
                         if (enemy.kind === "split") {
                             const mag = Math.hypot(enemy.dx, enemy.dy) || 3;
@@ -734,14 +1007,43 @@ function updateExpandingBalls() {
             if (shapeHitsBoundary(ball) || solids().some(b => shapeHitsBoard(ball, b)) ||
                 rotorHitBy(ball) ||
                 (!stageOverlap && obstacleShapes().some(fb => shapesTouch(ball, fb)))) {
+                ball.fixContact = true; // 接触で止まった（ジャスト判定からは外す）
                 ball.expanding = false;
             }
         } else {
             // 固定化処理
             fixedBalls.push(ball);
-            score += 100;
+            const comboStep = ball.shape === "star" ? 2 : 1; // ★はコンボが伸びやすい
+            const comboBefore = combo;
+            combo += comboStep;
+            if (combo > runStats.maxCombo) runStats.maxCombo = combo;
+            let gained = Math.round(100 * (SHAPES[ball.shape] ? SHAPES[ball.shape].scoreMul : 1) * (1 + 0.1 * (combo - 1)));
+            // ジャスト：離して固定した時、壁や他の形との隙間がわずかならボーナス
+            if (!ball.fixContact && gapToNearest(ball) <= 10) {
+                gained += 50;
+                runStats.justs++;
+                floaters.push({ x: ball.x, y: ball.y, text: "ジャスト！+50", t0: boardTime });
+                sfx("just");
+            }
+            score += gained;
+            // 囲い込み判定（確保した領域も％に数える）
+            const capBefore = runStats.captures;
+            enclosureCheck();
+            if (runStats.captures > capBefore) sfx("capture");
             // ％は「実際に塗れている面積の割合」で数える（重なりは二重に数えない）
             percent = computeUnionPercent();
+            // コンボの節目でアイテムボーナス
+            if (Math.floor(combo / 5) > Math.floor(comboBefore / 5)) {
+                const key = ITEM_STOCK_KEY[ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)]];
+                itemStock[key]++;
+                saveProgress();
+                refreshItemButtons();
+                floaters.push({ x: ball.x, y: ball.y - 26, text: "コンボボーナス！", t0: boardTime });
+            }
+            spawnParticles(ball.x, ball.y, currentTheme().exp, 10);
+            sfx("fix");
+            buzz(12);
+            updateComboUI();
             // アイテムを覆って固定したら効果発動
             if (activeItem && pointInShape(activeItem.x, activeItem.y, ball)) {
                 applyItem(activeItem);
@@ -967,6 +1269,15 @@ function draw() {
         ctx.fill("evenodd");
     }
 
+    // 囲い込みで確保した領域
+    if (capturedCells.size) {
+        ctx.fillStyle = "rgba(90,150,255,0.35)";
+        for (const key of capturedCells) {
+            const [ci, cj] = key.split(",").map(Number);
+            ctx.fillRect(ci * 8, cj * 8, 8, 8);
+        }
+    }
+
     // 中央ブロック
     if (stageBlock) {
         drawCircle(stageBlock.x, stageBlock.y, stageBlock.r, "#555");
@@ -1021,8 +1332,9 @@ function draw() {
         ctx.fill();
     }
 
-    fixedBalls.forEach(ball => drawShape(ball, "blue"));
-    expandingBalls.forEach(ball => drawShape(ball, "green"));
+    const theme = currentTheme();
+    fixedBalls.forEach(ball => drawShape(ball, theme.fixed));
+    expandingBalls.forEach(ball => drawShape(ball, theme.exp));
     enemies.forEach(enemy => {
         const colors = { normal: "red", big: "#b3001b", small: "#ff8c1a", ghost: "#e8e4ff", homing: "#ff4dd2", split: "#b04df0" };
         if (enemy.ghost) ctx.globalAlpha = 0.55;
@@ -1056,6 +1368,13 @@ function draw() {
         ctx.textAlign = "center";
         ctx.fillText(st.label, activeItem.x, activeItem.y + 4);
         ctx.textAlign = "left";
+    }
+
+    // 固定・囲い込みなどの粒子エフェクト
+    for (const pt of particles) {
+        ctx.globalAlpha = Math.max(0, 1 - pt.t / pt.life);
+        drawCircle(pt.x, pt.y, 3, pt.color);
+        ctx.globalAlpha = 1;
     }
 
     // アイテム効果の浮き文字
@@ -1133,15 +1452,23 @@ const restartButton = document.getElementById("restartButton");
 function triggerGameOver() {
     if (gameOver) return;
     gameOver = true;
+    if (endlessMode) {
+        const b = progress.endlessBest;
+        if (percent > b.percent || (percent === b.percent && score > b.score)) {
+            progress.endlessBest = { percent, score };
+            saveProgress();
+        }
+    }
 
     setTimeout(() => {
         document.getElementById("finalScore").textContent = score;
-        document.getElementById("finalLevel").textContent = level;
+        document.getElementById("finalLevel").textContent = endlessMode ? "エンドレス " + percent + "%（ベスト " + progress.endlessBest.percent + "%）" : level;
         gameOverPanel.hidden = false;
     }, 200);
 }
 
 retryButton.addEventListener("click", () => {
+    if (endlessMode) { startEndless(); return; }
     startStage(level, scoreAtStageStart, true); // リトライ: 同じステージ・速度維持・スコアはステージ開始時に戻す
 });
 
@@ -1161,6 +1488,7 @@ const stageGridEl = document.getElementById("stageGrid");
 function starText(n) { return "★".repeat(n) + "☆".repeat(3 - n); }
 
 function updateStageHeader() {
+    if (endlessMode) { stageTitleEl.textContent = "エンドレスモード"; stageStarsEl.textContent = ""; return; }
     stageTitleEl.textContent = "ステージ " + level + (stageFlags.boss ? "（高難易度！）" : "") + (stageFlags.debut ? "（NEWギミック）" : "");
     stageStarsEl.textContent = progress.stars[level] ? starText(progress.stars[level]) : "";
 }
@@ -1173,6 +1501,7 @@ function refreshShapeBar() {
         btn.setAttribute("aria-pressed", shape === selectedShape ? "true" : "false");
         if (locked) btn.title = "ステージ" + SHAPES[shape].unlock + "で解放";
     });
+    updateShapeTrait();
 }
 document.querySelectorAll("[data-shape]").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -1183,6 +1512,7 @@ document.querySelectorAll("[data-shape]").forEach(btn => {
 });
 
 function startStage(n, scoreValue, keepSpeed = false) {
+    endlessMode = false;
     if (!consumeStamina()) {
         showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
         return;
@@ -1223,7 +1553,10 @@ function startStage(n, scoreValue, keepSpeed = false) {
 }
 
 function stageClear() {
+    if (endlessMode) return; // エンドレスにクリアはない
     gameOver = true;
+    sfx("clear");
+    buzz([30, 50, 30, 50, 80]);
     // 星：残りボールが初期の半分以上で★★★、1個以上で★★、0個で★
     const stars = balls >= Math.ceil(initialBalls / 2) ? 3 : (balls >= 1 ? 2 : 1);
     if (!progress.stars[level] || progress.stars[level] < stars) progress.stars[level] = stars;
@@ -1233,10 +1566,44 @@ function stageClear() {
     refreshShapeBar();
     document.getElementById("clearStars").textContent = starText(stars);
     document.getElementById("clearScore").textContent = score;
+    // ミッション判定：初達成はアイテム報酬つき
+    const mids = missionsForStage(level);
+    const doneList = progress.missions[level] || [];
+    const newly = mids.filter(id => !doneList.includes(id) && MISSION_DEFS[id].check(runStats, stageElapsed));
+    newly.forEach(id => {
+        itemStock[MISSION_REWARD[mids.indexOf(id)]]++;
+        doneList.push(id);
+    });
+    if (newly.length) { progress.missions[level] = doneList; saveProgress(); refreshItemButtons(); }
+    document.getElementById("clearMissions").innerHTML = mids.map(id => {
+        const done = doneList.includes(id);
+        const isNew = newly.includes(id);
+        return (done ? "✓ " : "・ ") + MISSION_DEFS[id].label + (isNew ? ' <span class="cm-new">NEW！報酬ゲット</span>' : "");
+    }).join("<br>");
+    updateMissionLine();
     setTimeout(() => { stageClearPanel.hidden = false; }, 250);
 }
 
 document.getElementById("nextStageButton").addEventListener("click", () => startStage(level + 1, score));
+
+function startEndless() {
+    if (!consumeStamina()) {
+        showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
+        return;
+    }
+    endlessMode = true;
+    score = 0;
+    scoreAtStageStart = 0;
+    stageClearPanel.hidden = true;
+    gameOverPanel.hidden = true;
+    stageSelectPanel.hidden = true;
+    paused = false;
+    resetGame();
+    saveProgress();
+    startLoop();
+    showToast("エンドレス開始！ミス3回で終了");
+}
+document.getElementById("endlessButton").addEventListener("click", () => startEndless());
 
 // テスト用：その場でクリア扱いにする（確認が済んだらボタンごと消してよい）
 const itemEnemyButton = document.getElementById("itemEnemyButton");
@@ -1279,6 +1646,16 @@ itemBallButton.addEventListener("click", () => {
     refreshItemButtons();
 });
 
+const soundButton = document.getElementById("soundButton");
+function refreshSoundButton() { soundButton.textContent = progress.sound === false ? "サウンド：OFF" : "サウンド：ON"; }
+soundButton.addEventListener("click", () => {
+    progress.sound = progress.sound === false ? true : false;
+    saveProgress();
+    refreshSoundButton();
+    if (progress.sound) sfx("fix");
+});
+refreshSoundButton();
+
 const debugModeButton = document.getElementById("debugModeButton");
 debugModeButton.addEventListener("click", () => {
     debugMode = !debugMode;
@@ -1314,7 +1691,7 @@ resetProgressButton.addEventListener("click", () => {
     resetArmed = false;
     resetProgressButton.textContent = "進捗リセット";
     try { localStorage.removeItem(PROGRESS_KEY); } catch {}
-    progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 }, stamina: { v: 5, t: Date.now() }, itemTutSeen: {} };
+    progress = { unlocked: 1, current: 1, stars: {}, items: { enemy: 2, slow: 1, ball: 1 }, stamina: { v: 5, t: Date.now() }, itemTutSeen: {}, missions: {}, theme: "murasaki", sound: true, endlessBest: { percent: 0, score: 0 } };
     itemStock = progress.items;
     level = 1;
     score = 0;
@@ -1346,6 +1723,8 @@ document.getElementById("closeSelectButton").addEventListener("click", () => {
 
 function openStageSelect() {
     paused = true;
+    const eb = document.getElementById("endlessButton");
+    if (eb) eb.textContent = "エンドレスモード（ベスト " + progress.endlessBest.percent + "%）";
     stageGridEl.innerHTML = "";
     for (let n = 1; n <= progress.unlocked; n++) {
         const b = document.createElement("button");
@@ -1362,6 +1741,7 @@ function openStageSelect() {
 // ---------------------------
 startButton.addEventListener("click", () => {
     settingsPanel.hidden = true; // 設定パネル内から押されるので閉じてから
+    if (endlessMode) { startEndless(); return; }
     startStage(level, scoreAtStageStart); // 今のステージを最初から
 });
 
@@ -1371,6 +1751,7 @@ score = 0;
 scoreAtStageStart = 0;
 resetGame();
 updateStaminaUI();
+applyTheme();
 
 // ---------------------------
 // ボール操作
@@ -1396,7 +1777,8 @@ function placeBall(clientX, clientY) {
             if (expandingBalls.some(eb => pointInShape(p.x, p.y, eb))) return; // 膨らみ中の形の中にも置けない
         }
         if (solids().some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)) return; // 板・仕切り壁の上には置けない
-        expandingBalls.push({ x: p.x, y: p.y, r: 5, expanding: true, shape: selectedShape });
+        ensureAudio();
+        expandingBalls.push({ x: p.x, y: p.y, r: 5, expanding: true, shape: selectedShape, nearSet: new Set() });
         balls--;
         ballsDisplay.textContent = balls;
     }

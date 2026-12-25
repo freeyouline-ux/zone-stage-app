@@ -379,3 +379,36 @@ body {
 #resetProgressButton { border-color: #ff5a76; color: #ffb3c0; }
 
 .tutorial-text { white-space: pre-line; }
+
+#comboDisplay {
+    background: rgba(255,150,40,0.3);
+    border: 2px solid #ff9628;
+    color: #ffe1b3;
+    font-weight: 800;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+#missionLine {
+    margin: 6px 2px 0;
+    color: #cfc4ee;
+    font-size: 0.82em;
+    text-align: center;
+}
+#shapeTrait {
+    margin: 4px 2px 0;
+    color: #bdb0e8;
+    font-size: 0.82em;
+    text-align: center;
+    min-height: 1em;
+}
+#clearMissions {
+    color: #e8e2f7;
+    line-height: 1.8;
+    font-size: 0.95em;
+    margin: 6px 0 10px;
+}
+#clearMissions .cm-new { color: #ffd94d; font-weight: 700; }
+#themeButtons { margin-bottom: 8px; }
+#themeButtons button[aria-pressed="true"] { border-color: #ffd94d; color: #ffd94d; }

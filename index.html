@@ -23,9 +23,11 @@
             <span id="gimmickLabel"></span>
             <span id="staminaDisplay" title="スタミナ">♥ 5 FULL</span>
             <span id="slowDisplay" hidden>スロー あと10秒</span>
+            <span id="comboDisplay" hidden></span>
             <button id="settingsButton" type="button">⚙ 設定</button>
             <button id="stageSelectButton" type="button">ステージ選択</button>
         </div>
+        <p id="missionLine"></p>
         <canvas id="gameCanvas" width="800" height="600"></canvas>
         <div id="shape-bar" role="group" aria-label="ふくらませる形">
             <button type="button" data-shape="circle">● まる</button>
@@ -34,6 +36,7 @@
             <button type="button" data-shape="diamond">◆ ひしがた</button>
             <button type="button" data-shape="star">★ ほし</button>
         </div>
+        <p id="shapeTrait"></p>
         <div id="ui-panel">
             <p>LEVEL: <span id="level">1</span></p>
             <p>BALLS: <span id="balls">3</span></p>
@@ -48,7 +51,10 @@
         <div class="go-box">
             <p class="go-title">設定</p>
             <p class="settings-note">デバッグ中はスタミナ無制限になります</p>
+            <p class="settings-note">テーマは集めた★の合計で解放されます</p>
+            <div id="themeButtons" class="go-buttons settings-buttons"></div>
             <div class="go-buttons settings-buttons">
+                <button id="soundButton" type="button">サウンド：ON</button>
                 <button id="debugModeButton" type="button" aria-pressed="false">デバッグ：消えない OFF</button>
                 <button id="testClearButton" type="button">テスト用クリア</button>
                 <button id="resetProgressButton" type="button">進捗リセット</button>
@@ -72,6 +78,7 @@
             <p class="go-title">ステージクリア！</p>
             <p class="clear-stars" id="clearStars">★☆☆</p>
             <p class="go-score">SCORE: <span id="clearScore">0</span></p>
+            <div id="clearMissions"></div>
             <div class="go-buttons">
                 <button id="nextStageButton" type="button">次のステージへ</button>
                 <button id="replayStageButton" type="button">もう一度</button>
@@ -82,6 +89,9 @@
     <div id="stageSelectPanel" hidden>
         <div class="go-box">
             <p class="go-title">ステージ選択</p>
+            <div class="go-buttons">
+                <button id="endlessButton" type="button">エンドレスモード</button>
+            </div>
             <div id="stageGrid"></div>
             <div class="go-buttons">
                 <button id="closeSelectButton" type="button">とじる</button>
