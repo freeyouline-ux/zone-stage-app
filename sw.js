@@ -1,4 +1,4 @@
-const CACHE = 'zone-stage-v15';
+const CACHE = 'zone-stage-v16';
 const ASSETS = ['./', './index.html', './style.css', './script.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {

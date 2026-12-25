@@ -1329,6 +1329,7 @@ resetProgressButton.addEventListener("click", () => {
 });
 
 document.getElementById("testClearButton").addEventListener("click", () => {
+    settingsPanel.hidden = true; // 設定パネル内から押されるので閉じてから
     if (gameOver) return;
     percent = targetPercent;
     percentDisplay.textContent = percent + "%";
@@ -1360,6 +1361,7 @@ function openStageSelect() {
 // スタートボタン
 // ---------------------------
 startButton.addEventListener("click", () => {
+    settingsPanel.hidden = true; // 設定パネル内から押されるので閉じてから
     startStage(level, scoreAtStageStart); // 今のステージを最初から
 });
 
