@@ -18,9 +18,12 @@ let expandingBalls = [];
 let fixedBalls = [];
 let enemies = [];
 let gameOver = false;
+let stageCleared = false; // クリア時はGAME OVER表示を出さないための区別
 let timeScale = 1; // 60fps基準の時間倍率（端末のリフレッシュレートに依存しないため）
 let paused = false;
-let debugMode = false; // デバッグ中は膨らみ中の形が敵に当たっても消えない
+let debugStamina = false;    // デバッグ：スタミナ無限
+let debugInvincible = false; // デバッグ：当たり判定無効（膨らみ中の形が敵に当たっても消えない）
+function anyDebug() { return debugStamina || debugInvincible; } // どちらかONならアイテム無限
 let boards = [];        // 動く板
 let diagCut = 0;        // 斜め角の一辺（0なら通常の四角）
 let boardTime = 0;      // 板の往復運動用の経過時間（秒）
@@ -691,7 +694,7 @@ function regenStamina() {
 }
 
 function consumeStamina() {
-    if (debugMode) return true; // デバッグ中は無制限
+    if (debugStamina) return true; // スタミナ無限デバッグ中は消費しない
     regenStamina();
     const s = progress.stamina;
     if (s.v <= 0) { updateStaminaUI(); return false; }
@@ -712,7 +715,7 @@ function staminaWaitText() {
 function updateStaminaUI() {
     const el = document.getElementById("staminaDisplay");
     if (!el) return;
-    if (debugMode) { el.textContent = "♥ ∞ デバッグ中"; return; }
+    if (debugStamina) { el.textContent = "♥ ∞ スタミナ無限"; return; }
     regenStamina();
     const s = progress.stamina;
     el.textContent = s.v >= STAMINA_MAX ? "♥ " + s.v + " FULL" : "♥ " + s.v + "（次まで " + staminaWaitText() + "）";
@@ -820,6 +823,7 @@ function resetGame(fullReset = false, keepSpeed = false) {
     }
 
     percent = 0;
+    stageCleared = false;
     balls = params.balls;
     initialBalls = balls;
     stagePickupCount = 0;
@@ -957,7 +961,7 @@ function updateExpandingBalls() {
             // 敵に当たったら、そのボールだけ消す（手持ちは配置時に減らしてあるので
             // ここでは減らさない。残り0で固定済みもなければゲームオーバー判定はループ側で行う）
             // 判定は形に合わせる（□の角など、円近似だとすり抜けていた部分も当たる）
-            if (!debugMode) {
+            if (!debugInvincible) {
                 for (let enemy of enemies) {
                     const pts = shapePoints(ball);
                     const info = pts ? polygonCircleInfo(enemy.x, enemy.y, pts) : null;
@@ -1390,7 +1394,7 @@ function draw() {
         ctx.globalAlpha = 1;
     }
 
-    if (gameOver) {
+    if (gameOver && !stageCleared) {
         ctx.fillStyle = "rgba(0,0,0,0.6)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = "white";
@@ -1555,6 +1559,7 @@ function startStage(n, scoreValue, keepSpeed = false) {
 function stageClear() {
     if (endlessMode) return; // エンドレスにクリアはない
     gameOver = true;
+    stageCleared = true;
     sfx("clear");
     buzz([30, 50, 30, 50, 80]);
     // 星：残りボールが初期の半分以上で★★★、1個以上で★★、0個で★
@@ -1612,33 +1617,33 @@ const itemBallButton = document.getElementById("itemBallButton");
 
 function refreshItemButtons() {
     if (!itemEnemyButton) return;
-    // デバッグ中はアイテム無限（バッジは∞、ストックも減らない、+1の回数上限もなし）
-    itemEnemyButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.enemy;
-    itemEnemyButton.disabled = (!debugMode && itemStock.enemy <= 0) || enemies.length <= enemyFloor();
-    itemSlowButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.slow;
-    itemSlowButton.disabled = (!debugMode && itemStock.slow <= 0) || slowTimer > 0;
-    itemBallButton.querySelector(".ib-badge").textContent = debugMode ? "∞" : itemStock.ball;
-    itemBallButton.disabled = !debugMode && (itemStock.ball <= 0 || stageBallPlusUsed >= 3);
+    // どちらかのデバッグがONならアイテム無限（バッジは∞、ストックも減らない、+1の回数上限もなし）
+    itemEnemyButton.querySelector(".ib-badge").textContent = anyDebug() ? "∞" : itemStock.enemy;
+    itemEnemyButton.disabled = (!anyDebug() && itemStock.enemy <= 0) || enemies.length <= enemyFloor();
+    itemSlowButton.querySelector(".ib-badge").textContent = anyDebug() ? "∞" : itemStock.slow;
+    itemSlowButton.disabled = (!anyDebug() && itemStock.slow <= 0) || slowTimer > 0;
+    itemBallButton.querySelector(".ib-badge").textContent = anyDebug() ? "∞" : itemStock.ball;
+    itemBallButton.disabled = !anyDebug() && (itemStock.ball <= 0 || stageBallPlusUsed >= 3);
 }
 
 itemEnemyButton.addEventListener("click", () => {
-    if (!debugMode && itemStock.enemy <= 0) return;
+    if (!anyDebug() && itemStock.enemy <= 0) return;
     const removed = tryRemoveEnemy();
     if (!removed) { refreshItemButtons(); return; }
-    if (!debugMode) { itemStock.enemy--; saveProgress(); }
+    if (!anyDebug()) { itemStock.enemy--; saveProgress(); }
     floaters.push({ x: removed.x, y: removed.y, text: "敵-1！", t0: boardTime });
     refreshItemButtons();
 });
 itemSlowButton.addEventListener("click", () => {
-    if ((!debugMode && itemStock.slow <= 0) || slowTimer > 0) return;
-    if (!debugMode) { itemStock.slow--; saveProgress(); }
+    if ((!anyDebug() && itemStock.slow <= 0) || slowTimer > 0) return;
+    if (!anyDebug()) { itemStock.slow--; saveProgress(); }
     slowTimer = 10;
     floaters.push({ x: canvas.width / 2, y: 110, text: "スロー10秒！", t0: boardTime });
     refreshItemButtons();
 });
 itemBallButton.addEventListener("click", () => {
-    if (!debugMode && (itemStock.ball <= 0 || stageBallPlusUsed >= 3)) return; // アイテムによる図形追加は1ステージ3回まで（デバッグ中は無制限）
-    if (!debugMode) { itemStock.ball--; stageBallPlusUsed++; }
+    if (!anyDebug() && (itemStock.ball <= 0 || stageBallPlusUsed >= 3)) return; // アイテムによる図形追加は1ステージ3回まで（デバッグ中は無制限）
+    if (!anyDebug()) { itemStock.ball--; stageBallPlusUsed++; }
     saveProgress();
     balls++;
     ballsDisplay.textContent = balls;
@@ -1656,14 +1661,26 @@ soundButton.addEventListener("click", () => {
 });
 refreshSoundButton();
 
-const debugModeButton = document.getElementById("debugModeButton");
-debugModeButton.addEventListener("click", () => {
-    debugMode = !debugMode;
-    debugModeButton.setAttribute("aria-pressed", debugMode ? "true" : "false");
-    debugModeButton.textContent = debugMode ? "デバッグ：消えない ON" : "デバッグ：消えない OFF";
+const debugStaminaButton = document.getElementById("debugStaminaButton");
+const debugInvincibleButton = document.getElementById("debugInvincibleButton");
+function refreshDebugButtons() {
+    debugStaminaButton.setAttribute("aria-pressed", debugStamina ? "true" : "false");
+    debugStaminaButton.textContent = debugStamina ? "デバッグ：スタミナ無限 ON" : "デバッグ：スタミナ無限 OFF";
+    debugInvincibleButton.setAttribute("aria-pressed", debugInvincible ? "true" : "false");
+    debugInvincibleButton.textContent = debugInvincible ? "デバッグ：当たり判定無効 ON" : "デバッグ：当たり判定無効 OFF";
+}
+debugStaminaButton.addEventListener("click", () => {
+    debugStamina = !debugStamina;
+    refreshDebugButtons();
     updateStaminaUI();
     refreshItemButtons();
 });
+debugInvincibleButton.addEventListener("click", () => {
+    debugInvincible = !debugInvincible;
+    refreshDebugButtons();
+    refreshItemButtons();
+});
+refreshDebugButtons();
 
 document.getElementById("tutorialOkButton").addEventListener("click", () => {
     document.getElementById("tutorialPanel").hidden = true;
