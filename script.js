@@ -681,7 +681,7 @@ function spawnEndlessEnemy() {
     floaters.push({ x: canvas.width / 2, y: 80, text: "敵が増えた！", t0: boardTime });
 }
 
-// スタミナ制：最大5、ステージ開始で1消費、3分に1回復。デバッグ中は無制限
+// スタミナ制：最大5、入場は無料（0の時は入れない）、ゲームオーバーで1消費、クリアでは減らない、3分に1回復。デバッグ中は無制限
 const STAMINA_MAX = 5;
 const STAMINA_REGEN_MS = 3 * 60 * 1000;
 
@@ -697,16 +697,23 @@ function regenStamina() {
     }
 }
 
-function consumeStamina() {
-    if (debugStamina) return true; // スタミナ無限デバッグ中は消費しない
+// 入場ゲート：スタミナが1以上あれば入れる（入場では減らない）
+function hasStamina() {
+    if (debugStamina) return true;
+    regenStamina();
+    if (progress.stamina.v <= 0) { updateStaminaUI(); return false; }
+    return true;
+}
+
+// ゲームオーバー時のみ1消費（クリアでは減らない）
+function spendStaminaOnGameOver() {
+    if (debugStamina) return;
     regenStamina();
     const s = progress.stamina;
-    if (s.v <= 0) { updateStaminaUI(); return false; }
     if (s.v >= STAMINA_MAX) s.t = Date.now();
-    s.v--;
+    s.v = Math.max(0, s.v - 1);
     saveProgress();
     updateStaminaUI();
-    return true;
 }
 
 function staminaWaitText() {
@@ -1461,6 +1468,7 @@ const restartButton = document.getElementById("restartButton");
 function triggerGameOver() {
     if (gameOver) return;
     gameOver = true;
+    spendStaminaOnGameOver();
     if (endlessMode) {
         const b = progress.endlessBest;
         if (percent > b.percent || (percent === b.percent && score > b.score)) {
@@ -1522,7 +1530,7 @@ document.querySelectorAll("[data-shape]").forEach(btn => {
 
 function startStage(n, scoreValue, keepSpeed = false) {
     endlessMode = false;
-    if (!consumeStamina()) {
+    if (!hasStamina()) {
         showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
         return;
     }
@@ -1599,7 +1607,7 @@ function stageClear() {
 document.getElementById("nextStageButton").addEventListener("click", () => startStage(level + 1, score));
 
 function startEndless() {
-    if (!consumeStamina()) {
+    if (!hasStamina()) {
         showToast("スタミナ不足（あと " + staminaWaitText() + " で回復）");
         return;
     }
